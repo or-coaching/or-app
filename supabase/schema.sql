@@ -952,3 +952,9 @@ create policy "coach reads habit ticks" on public.habit_logs for select using (p
 alter table public.profiles add column if not exists training_days smallint[];
 alter table public.profiles drop constraint if exists profiles_training_days_check;
 alter table public.profiles add constraint profiles_training_days_check check (training_days is null or training_days <@ array[1,2,3,4,5,6,7]::smallint[]);
+
+-- =====================================================================
+-- REMOVED EXERCISES: an exercise used in past workouts is hidden, not deleted,
+-- so logged history stays intact. Unused exercises are deleted outright.
+-- =====================================================================
+alter table public.exercises add column if not exists archived_at timestamptz;

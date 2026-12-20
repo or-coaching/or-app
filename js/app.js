@@ -610,7 +610,7 @@ async function clientHome() {
   const [eng, { data: milestones }, { data: rewardRows }, { data: wos }, { data: calSess }, { data: phWeek }] = await Promise.all([
     loadEngagement(),
     sb.rpc("reward_milestones"),
-    sb.from("exercises").select("id, name, reward_streak").not("reward_streak", "is", null).order("reward_streak"),
+    sb.from("exercises").select("id, name, reward_streak").not("reward_streak", "is", null).is("archived_at", null).order("reward_streak"),
     sb.from("workout_sessions").select("*, workouts(name, notes)").eq("client_id", me.id).is("completed_at", null).order("scheduled_date").limit(3),
     sb.from("workout_sessions").select("id, scheduled_date, completed_at, workouts(name)").eq("client_id", me.id).gte("scheduled_date", daysAgoIso(21)).lte("scheduled_date", (() => { const d = new Date(); d.setDate(d.getDate() + 27); return d.toLocaleDateString("en-CA"); })()),
     me.photos_opt_in ? sb.from("progress_photos").select("id").eq("client_id", me.id).gte("taken_on", weekStart()) : Promise.resolve({ data: [] }),
@@ -819,7 +819,7 @@ async function badgesView() {
 }
 
 async function rouletteView() {
-  const [eng, { data }] = await Promise.all([loadEngagement(), sb.from("exercises").select("*").order("name")]);
+  const [eng, { data }] = await Promise.all([loadEngagement(), sb.from("exercises").select("*").is("archived_at", null).order("name")]);
   const activeTotal = new Set(eng.activeDays).size;
   if (activeTotal < ROULETTE_UNLOCK_DAYS) {
     return render(`<button class="back" onclick="history.back()">Back</button>
@@ -1113,7 +1113,7 @@ async function sessionView(id, startAt) {
   const { w, order, logs, history } = d; let mine = d.mine; const notes = d.notes || {};
   if (!order.length) return go("workout/" + id);
   if (w.completed_at) return go("workout/" + id);
-  const { data: lib } = await sb.from("exercises").select("id,name,muscle_group,equipment");
+  const { data: lib } = await sb.from("exercises").select("id,name,muscle_group,equipment").is("archived_at", null);
   let st = readSess(id) || { idx: 0, elapsed: 0, runningSince: Date.now(), startedAt: new Date().toISOString() };
   if (startAt != null && startAt !== "") st.idx = Math.min(order.length - 1, Math.max(0, +startAt));
   if (!st.runningSince && !st.paused) st.runningSince = Date.now();
@@ -1373,7 +1373,7 @@ function tileHtml(x, urls, href) {
     <b>${esc(x.name)}</b><span>${esc(x.muscle_group)}${missingEquipment(x, me.equipment).length ? ", needs kit" : ""}</span></a>`;
 }
 async function clientLibrary() {
-  const [{ data }, eng] = await Promise.all([sb.from("exercises").select("*").order("name"), loadEngagement()]);
+  const [{ data }, eng] = await Promise.all([sb.from("exercises").select("*").is("archived_at", null).order("name"), loadEngagement()]);
   const best = eng.stats.streak.best;
   const bonus = (data || []).filter((x) => x.reward_streak != null && best >= x.reward_streak);
   const all = (data || []).filter((x) => x.reward_streak == null); const urls = await signedMap([...all, ...bonus]);
@@ -2356,6 +2356,32 @@ async function myLibrary() {
   let { data } = await sb.from("exercises").select("*").eq("trainer_id", me.id).order("name");
   return data || [];
 }
+const live = (x) => !x.archived_at;
+// Delete exercises. One that is in any workout (past or planned) or General library workout is hidden instead,
+// so clients' logged history stays intact. Returns { deleted, hidden } or null if cancelled.
+async function removeExercises(list) {
+  const ids = list.map((x) => x.id); if (!ids.length) return null;
+  const [{ data: used }, { data: tpls }] = await Promise.all([
+    sb.from("workout_items").select("exercise_id, workout_id").in("exercise_id", ids),
+    sb.from("workout_templates").select("name, items").eq("trainer_id", me.id)]);
+  const inUse = new Set((used || []).map((u) => u.exercise_id));
+  const tplHits = (tpls || []).filter((t) => (t.items || []).some((i) => ids.includes(i.exercise_id)));
+  (tpls || []).forEach((t) => (t.items || []).forEach((i) => ids.includes(i.exercise_id) && inUse.add(i.exercise_id)));
+  const nWorkouts = new Set((used || []).map((u) => u.workout_id)).size;
+  const one = list.length === 1 ? `"${list[0].name}"` : `these ${list.length} exercises`;
+  const msg = `Delete ${one}?\n\nThey'll be gone from your library and from what clients can browse.`
+    + (nWorkouts ? `\n\nWorkouts that already use them (${nWorkouts}) keep them, so your clients' history stays.` : "")
+    + (tplHits.length ? `\n\nStill in General library: ${tplHits.slice(0, 4).map((t) => t.name).join(", ")}${tplHits.length > 4 ? "…" : ""}. Swap them out there if you don't want them assigned again.` : "");
+  if (!confirm(msg)) return null;
+  const hide = list.filter((x) => inUse.has(x.id)), drop = list.filter((x) => !inUse.has(x.id));
+  if (hide.length) { const { error } = await sb.from("exercises").update({ archived_at: new Date().toISOString() }).in("id", hide.map((x) => x.id)); if (fail(error)) return null; }
+  if (drop.length) {
+    const { error } = await sb.from("exercises").delete().in("id", drop.map((x) => x.id));
+    if (error) { const { error: e2 } = await sb.from("exercises").update({ archived_at: new Date().toISOString() }).in("id", drop.map((x) => x.id)); if (fail(e2)) return null; }
+    else { const vids = drop.map((x) => x.video_path).filter(Boolean); if (vids.length) await sb.storage.from("exercise-videos").remove(vids); }
+  }
+  return { deleted: drop.length, hidden: hide.length };
+}
 
 function filterBar(id, lib) {
   const muscles = MUSCLES.filter((m) => lib.some((x) => x.muscle_group === m));
@@ -2379,32 +2405,50 @@ function exMatch(x, f) {
     && (!f.eq || (f.eq === "none" ? !(x.equipment || []).length : (x.equipment || []).includes(f.eq)))
     && (!f.lv || levelOf(x) === f.lv) && (!f.tg || (f.tg === "video" ? !!(x.video_url || x.video_path) : tagsOf(x).includes(f.tg)));
 }
-function exCard(x, { urls = {}, attrs = "", tag = "a", href = "", extra = "" } = {}) {
+function exCard(x, { urls = {}, attrs = "", tag = "a", href = "", extra = "", cls = "" } = {}) {
   const mv = moveFor(x); const u = urls[x.video_path];
   const media = u ? `<video src="${esc(u)}#t=0.8" muted playsinline loop autoplay preload="metadata"></video>`
     : ytThumb(x) && !mv ? `<span class="ph yt"><img src="${esc(ytThumb(x))}" alt="" loading="lazy"><i aria-hidden="true"></i></span>`
     : mv ? moveSvg(mv, { label: false, props: (x.equipment || []).length > 0 }) : `<span class="ph">${forms(seedOf(x.name), { w: 200, h: 162, scale: 0.5 })}</span>`;
-  return `<${tag} class="ex-tile" ${href ? `href="${href}"` : ""} ${attrs}>${media}<b>${esc(x.name)}</b>${extra}</${tag}>`;
+  return `<${tag} class="ex-tile ${cls}" ${href ? `href="${href}"` : ""} ${attrs}>${media}<b>${esc(x.name)}</b>${extra}</${tag}>`;
 }
 
 async function trainerLibrary() {
-  const all = await myLibrary();
+  const every = await myLibrary(); const all = every.filter(live), gone = every.filter((x) => !live(x));
   const urls = await signedMap(all);
   all.filter((x) => !x.category).forEach((x) => sb.from("exercises").update({ category: catOf(x) }).eq("id", x.id).then(() => {}));
-  render(`<div class="row between"><h1>Exercises</h1><button class="small" onclick="location.hash='#/exercise/new'">${ICON.plus} Add exercise</button></div>
+  render(`<div class="row between"><h1>Exercises</h1><div class="row" style="gap:6px">${all.length ? `<button class="small ghost" id="selMode">Select</button>` : ""}<button class="small" onclick="location.hash='#/exercise/new'">${ICON.plus} Add exercise</button></div></div>
     <p class="muted">Your exercise library. Add each exercise once with its demo, muscles and how-to, then pick from it whenever you build a programme. Tap one to edit it.</p>
     ${all.length ? filterBar("lf", all) : ""}
+    <div class="selbar" id="selbar" hidden><span id="selN">Tap exercises to select them</span><div class="row" style="gap:6px"><button class="small ghost" id="selCancel">Cancel</button><button class="small danger" id="selDel" disabled>Delete</button></div></div>
     <p class="muted" id="lcount" style="margin:8px 0"></p>
     <div class="ex-grid" id="list"></div>
+    ${gone.length ? `<details class="card removed" style="margin-top:16px"><summary>Deleted exercises (${gone.length})</summary>
+      <p class="muted">Hidden from your library and clients. Past workouts still show them. Restore one to use it again.</p>
+      ${gone.map((x) => `<div class="list-item"><div class="grow"><b>${esc(x.name)}</b><div class="muted">${esc(x.muscle_group || "")}</div></div><button type="button" class="small secondary" data-restore="${x.id}">Restore</button></div>`).join("")}</details>` : ""}
     ${all.length ? `<button class="block" style="margin-top:16px" onclick="location.hash='#/wb/new'">${ICON.plus} Build a programme</button>` : ""}`);
+  let sel = null; // a Set while choosing exercises to delete
+  const selUi = () => { $("#selbar").hidden = !sel; $("#selMode") && ($("#selMode").hidden = !!sel);
+    if (sel) { $("#selN").textContent = sel.size ? `${sel.size} selected` : "Tap exercises to select them"; $("#selDel").disabled = !sel.size; $("#selDel").textContent = sel.size ? `Delete ${sel.size}` : "Delete"; } };
+  $("#selMode") && ($("#selMode").onclick = () => { sel = new Set(); selUi(); draw(get()); });
+  $("#selCancel").onclick = () => { sel = null; selUi(); draw(get()); };
+  $("#selDel").onclick = async () => { const r = await removeExercises(all.filter((x) => sel.has(x.id))); if (!r) return;
+    toast(`Deleted ${r.deleted + r.hidden} ${r.deleted + r.hidden === 1 ? "exercise" : "exercises"}`); trainerLibrary(); };
+  $$("[data-restore]").forEach((b) => (b.onclick = async () => { const { error } = await sb.from("exercises").update({ archived_at: null }).eq("id", b.dataset.restore);
+    if (!fail(error)) { toast("Restored to your library"); trainerLibrary(); } }));
   const draw = (f) => {
     if (!all.length) { $("#lcount").textContent = ""; $("#list").innerHTML = `<div class="card empty" style="grid-column:1/-1"><h3 style="margin-top:0">Your library is empty</h3>
       <p class="muted">Add your first exercise: give it a name, choose an animation or paste a video link, and set the muscles, equipment and how-to.</p>
       <button onclick="location.hash='#/exercise/new'">${ICON.plus} Add your first exercise</button></div>`; return; }
     const rows = all.filter((x) => exMatch(x, f));
     $("#lcount").textContent = `Showing ${rows.length} of ${all.length}`;
-    $("#list").innerHTML = rows.map((x) => exCard(x, { urls, href: `#/exercise/${x.id}` })).join("")
+    $("#list").innerHTML = rows.map((x) => sel
+      ? exCard(x, { urls, tag: "button", cls: sel.has(x.id) ? "picked" : "", attrs: `type="button" data-sel="${x.id}" aria-pressed="${sel.has(x.id)}"`, extra: `<span class="selmark" aria-hidden="true">${ICON.check}</span>` })
+      : exCard(x, { urls, href: `#/exercise/${x.id}` })).join("")
       || `<div class="empty" style="grid-column:1/-1">No exercises match. Clear a filter or add your own.</div>`;
+    $("#list").classList.toggle("selecting", !!sel);
+    $$("[data-sel]", $("#list")).forEach((b) => (b.onclick = () => { const i = b.dataset.sel; sel.has(i) ? sel.delete(i) : sel.add(i);
+      b.classList.toggle("picked", sel.has(i)); b.setAttribute("aria-pressed", sel.has(i)); selUi(); }));
     startMoves($("#list"));
   };
   const get = all.length ? bindFilter("lf", draw) : () => ({}); draw(get());
@@ -2428,7 +2472,7 @@ function openPicker(lib, { title, suggest = [], owned = null, onPick, multi = tr
   let added = 0;
   const close = () => $("#picker")?.remove();
   const draw = (f) => {
-    const rows = lib.filter((x) => exMatch(x, f));
+    const rows = lib.filter((x) => live(x) && exMatch(x, f));
     const plain = !f.q && !f.cat && !f.mg && !f.eq && !f.lv && !f.tg;
     const sug = plain ? rows.filter((x) => suggest.includes(x.id)) : [];
     const rest = rows.filter((x) => !sug.includes(x));
@@ -2451,7 +2495,10 @@ function openPicker(lib, { title, suggest = [], owned = null, onPick, multi = tr
     e.preventDefault(); const name = $("#qaN").value.trim(); if (!name) return;
     const raw = $("#qaV").value.trim(); const video_url = raw ? cleanUrl(raw) : null;
     if (raw && !video_url) return toast("That link doesn't look right. Copy it from the browser bar or the Share button.");
-    if (lib.some((x) => x.name.toLowerCase() === name.toLowerCase())) return toast(`"${name}" is already in your library. Search for it above.`);
+    const was = lib.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (was && !live(was)) { const { error } = await sb.from("exercises").update({ archived_at: null }).eq("id", was.id); if (fail(error)) return;
+      was.archived_at = null; onPick(was); toast(`Restored "${was.name}" from deleted exercises`); if (!multi) return close(); added++; $("#qaF").reset(); $("#qa").open = false; return draw(get()); }
+    if (was) return toast(`"${name}" is already in your library. Search for it above.`);
     const { data, error } = await sb.from("exercises").insert({ trainer_id: me.id, name, category: $("#qaC").value, muscle_group: $("#qaM").value,
       equipment: [], cues: [], video_url, demo_move: null, level: "Beginner", tags: [] }).select().single();
     if (fail(error)) return;
@@ -2854,11 +2901,8 @@ async function exerciseEditor(id) {
     f.cues.value = data.cues.join("\n"); toast("Draft ready — review and edit");
   };
   $("#del")?.addEventListener("click", async () => {
-    if (!confirm("Delete this exercise? It can't be deleted while it's used in a workout.")) return;
-    const { error } = await sb.from("exercises").delete().eq("id", id);
-    if (error) return toast("It's used in a workout — remove it there first");
-    if (ex.video_path) await sb.storage.from("exercise-videos").remove([ex.video_path]);
-    go("library");
+    const r = await removeExercises([ex]); if (!r) return;
+    toast(`Deleted "${ex.name}"`); go("library");
   });
   $("#ef").onsubmit = async (e) => {
     e.preventDefault(); const f = e.target; const btn = $("#save"); btn.disabled = true;
