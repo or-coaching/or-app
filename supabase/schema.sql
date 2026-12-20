@@ -801,3 +801,112 @@ do $$ begin
     alter publication supabase_realtime add table public.message_reactions;
   end if;
 end $$;
+
+-- =====================================================================
+-- DATED SESSIONS: one workout, done on many days, without copies
+-- =====================================================================
+-- A client's workout is stored once. Each day it's planned for is a session; completion, time taken, difficulty and
+-- feedback belong to the session, so repeating a workout never copies it and every repeat is tracked.
+create table if not exists public.workout_sessions (
+  id               uuid primary key default gen_random_uuid(),
+  workout_id       uuid not null references public.workouts(id) on delete cascade,
+  client_id        uuid not null references public.profiles(id) on delete cascade,
+  trainer_id       uuid references public.profiles(id) on delete set null,
+  scheduled_date   date not null,
+  completed_at     timestamptz,
+  duration_seconds int check (duration_seconds is null or duration_seconds between 0 and 86400),
+  difficulty       int check (difficulty is null or difficulty between 1 and 5),
+  client_feedback  text check (length(client_feedback) <= 2000),
+  created_at       timestamptz not null default now()
+);
+create index if not exists workout_sessions_client_date on public.workout_sessions (client_id, scheduled_date);
+create index if not exists workout_sessions_workout on public.workout_sessions (workout_id);
+-- client and coach always come from the workout itself
+create or replace function public.session_owner() returns trigger language plpgsql security definer set search_path = public as $$
+declare w record;
+begin
+  select client_id, trainer_id into w from public.workouts where id = new.workout_id;
+  if not found then raise exception 'Workout not found'; end if;
+  new.client_id := w.client_id; new.trainer_id := w.trainer_id; return new;
+end $$;
+drop trigger if exists session_owner on public.workout_sessions;
+create trigger session_owner before insert or update of workout_id on public.workout_sessions for each row execute function public.session_owner();
+alter table public.workout_sessions enable row level security;
+drop policy if exists "coach manages sessions" on public.workout_sessions;
+create policy "coach manages sessions" on public.workout_sessions for all using (public.coaches(client_id)) with check (public.coaches(client_id));
+drop policy if exists "client reads own sessions" on public.workout_sessions;
+create policy "client reads own sessions" on public.workout_sessions for select using (client_id = auth.uid());
+drop policy if exists "client plans own sessions" on public.workout_sessions;
+create policy "client plans own sessions" on public.workout_sessions for insert
+  with check (exists (select 1 from public.workouts w where w.id = workout_id and w.client_id = auth.uid()));
+drop policy if exists "client updates own sessions" on public.workout_sessions;
+create policy "client updates own sessions" on public.workout_sessions for update using (client_id = auth.uid()) with check (client_id = auth.uid());
+drop policy if exists "client removes own planned sessions" on public.workout_sessions;
+create policy "client removes own planned sessions" on public.workout_sessions for delete using (client_id = auth.uid() and completed_at is null);
+
+-- logged sets and exercise notes belong to a session
+alter table public.set_logs add column if not exists session_id uuid references public.workout_sessions(id) on delete cascade;
+create index if not exists set_logs_session on public.set_logs (session_id);
+create or replace function public.check_log_session() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.session_id is not null and not exists (
+    select 1 from public.workout_sessions s join public.workout_items i on i.workout_id = s.workout_id
+    where s.id = new.session_id and i.id = new.workout_item_id and s.client_id = new.client_id) then
+    raise exception 'That set does not belong to this session';
+  end if;
+  return new;
+end $$;
+drop trigger if exists check_log_session on public.set_logs;
+create trigger check_log_session before insert or update of session_id, workout_item_id on public.set_logs for each row execute function public.check_log_session();
+alter table public.item_notes add column if not exists session_id uuid references public.workout_sessions(id) on delete cascade;
+
+-- carry existing workouts over: each becomes one session with its date and completion (runs once)
+insert into public.workout_sessions (workout_id, client_id, trainer_id, scheduled_date, completed_at, duration_seconds, difficulty, client_feedback, created_at)
+select w.id, w.client_id, w.trainer_id, coalesce(w.scheduled_date, w.completed_at::date, w.created_at::date), w.completed_at, w.duration_seconds, w.difficulty, w.client_feedback, w.created_at
+from public.workouts w where (w.scheduled_date is not null or w.completed_at is not null)
+  and not exists (select 1 from public.workout_sessions s where s.workout_id = w.id);
+update public.set_logs l set session_id = s.id
+from public.workout_items i, public.workout_sessions s
+where l.session_id is null and i.id = l.workout_item_id and s.workout_id = i.workout_id
+  and s.id = (select s2.id from public.workout_sessions s2 where s2.workout_id = i.workout_id order by s2.created_at limit 1);
+update public.item_notes n set session_id = s.id
+from public.workout_items i, public.workout_sessions s
+where n.session_id is null and i.id = n.workout_item_id and s.workout_id = i.workout_id
+  and s.id = (select s2.id from public.workout_sessions s2 where s2.workout_id = i.workout_id order by s2.created_at limit 1);
+-- one note per exercise per session (it was one per exercise)
+alter table public.item_notes drop constraint if exists item_notes_pkey;
+alter table public.item_notes add column if not exists id uuid not null default gen_random_uuid();
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'item_notes_pk') then alter table public.item_notes add constraint item_notes_pk primary key (id); end if;
+end $$;
+create unique index if not exists item_notes_item_session on public.item_notes (workout_item_id, session_id) nulls not distinct;
+
+-- the workout row keeps a summary of its days (next open date, and when it was last finished), so every
+-- screen that lists workouts stays right without reading each day
+create or replace function public.sync_workout_dates() returns trigger language plpgsql security definer set search_path = public as $$
+declare wid uuid := coalesce(new.workout_id, old.workout_id); last_done record;
+begin
+  select completed_at, duration_seconds, difficulty, client_feedback into last_done from public.workout_sessions
+    where workout_id = wid and completed_at is not null order by completed_at desc limit 1;
+  update public.workouts w set
+    scheduled_date = coalesce((select min(scheduled_date) from public.workout_sessions where workout_id = wid and completed_at is null),
+                              (select max(scheduled_date) from public.workout_sessions where workout_id = wid), w.scheduled_date),
+    completed_at = case when exists (select 1 from public.workout_sessions where workout_id = wid and completed_at is null) then null else last_done.completed_at end,
+    duration_seconds = last_done.duration_seconds, difficulty = last_done.difficulty, client_feedback = last_done.client_feedback
+  where w.id = wid;
+  return null;
+end $$;
+drop trigger if exists sync_workout_dates on public.workout_sessions;
+create trigger sync_workout_dates after insert or update or delete on public.workout_sessions for each row execute function public.sync_workout_dates();
+
+-- a new client workout given a date gets its first day straight away
+create or replace function public.first_session() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.client_id is not null and new.scheduled_date is not null then
+    insert into public.workout_sessions (workout_id, client_id, trainer_id, scheduled_date, completed_at)
+    values (new.id, new.client_id, new.trainer_id, new.scheduled_date, new.completed_at);
+  end if;
+  return null;
+end $$;
+drop trigger if exists first_session on public.workouts;
+create trigger first_session after insert on public.workouts for each row execute function public.first_session();

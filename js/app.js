@@ -11,6 +11,27 @@ const SUPABASE_ESM = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/
 const DEMO = CONFIG.DEMO || new URLSearchParams(location.search).has("demo");
 const sb = DEMO ? (await import("./demo.js")).createDemoClient()
   : (await import(SUPABASE_ESM)).createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
+// Saves survive a weak signal or a sign-in that lapsed while the phone was in a pocket: a request that fails for
+// those reasons refreshes the sign-in (or waits a moment) and tries once more before reporting an error.
+if (!DEMO) {
+  let proto = Object.getPrototypeOf(sb.from("profiles").select("id"));
+  while (proto && !Object.prototype.hasOwnProperty.call(proto, "then")) proto = Object.getPrototypeOf(proto);
+  const transient = (e) => e && /jwt|token|fetch|network|load failed|timed out|connection|offline/i.test(`${e.message} ${e.code} ${e.details || ""}`);
+  if (proto) { const orig = proto.then; proto.then = function (ok, bad) {
+    return orig.call(this, async (res) => {
+      // a dropped connection on a new record might already have saved, so only those whose sign-in lapsed retry
+      const jwt = res?.error && /jwt|token/i.test(res.error.message);
+      if (res?.error && transient(res.error) && !this.__retried && (jwt || this.method !== "POST")) {
+        this.__retried = true;
+        if (/jwt|token/i.test(res.error.message)) await sb.auth.refreshSession().catch(() => {}); else await new Promise((r) => setTimeout(r, 1200));
+        return orig.call(this, (r2) => r2);
+      }
+      return res;
+    }).then(ok, bad);
+  }; }
+  // coming back to the app after a while: make sure the sign-in is current before anything is saved
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sb.auth.getSession().catch(() => {}); });
+}
 document.documentElement.style.setProperty("--primary", BRAND.primary);
 document.documentElement.style.setProperty("--bg", BRAND.ink);
 document.title = CONFIG.APP_NAME;
@@ -219,7 +240,15 @@ function bindPay() {
 }
 function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }
 function num(v) { return v === "" || v == null ? null : Number(v); }
-function fail(error) { if (error) { console.error(error); toast(error.message || "Something went wrong"); return true; } return false; }
+function fail(error) {
+  if (!error) return false; console.error(error);
+  const m = `${error.message || ""}`;
+  toast(/fetch|network|load failed|offline|timed out/i.test(m) ? "No connection right now. Nothing on this screen is lost: try Save again when you have signal."
+    : /jwt|token|not authenticated/i.test(m) ? "Your sign-in lapsed. Your work is kept on this phone: sign in again, then save."
+    : /row-level security|permission/i.test(m) ? "That couldn't be saved with your account's permissions. Your work is still on screen."
+    : m || "Something went wrong. Your work is still on screen.");
+  return true;
+}
 function targetText(it) {
   const parts = [];
   if (it.target_sets) parts.push(`${it.target_sets} ${it.target_sets === 1 ? "set" : "sets"}`);
@@ -496,7 +525,7 @@ async function loadEngagement() {
   const [logs, { data: acts }, { data: done }, { data: ch }, { data: metrics }, { data: cks }, food] = await Promise.all([
     loadLogs(me.id),
     sb.from("activities").select("*").eq("client_id", me.id),
-    sb.from("workouts").select("completed_at").eq("client_id", me.id).not("completed_at", "is", null),
+    sb.from("workout_sessions").select("completed_at").eq("client_id", me.id).not("completed_at", "is", null),
     sb.from("challenge_completions").select("*").eq("client_id", me.id),
     sb.from("body_metrics").select("*").eq("client_id", me.id).order("metric_date"),
     sb.from("checkins").select("*").eq("client_id", me.id).order("checkin_date"),
@@ -573,11 +602,11 @@ async function clientHome() {
     loadEngagement(),
     sb.rpc("reward_milestones"),
     sb.from("exercises").select("id, name, reward_streak").not("reward_streak", "is", null).order("reward_streak"),
-    sb.from("workouts").select("*").eq("client_id", me.id).is("completed_at", null).order("scheduled_date", { nullsFirst: false }).limit(3),
+    sb.from("workout_sessions").select("*, workouts(name, notes)").eq("client_id", me.id).is("completed_at", null).order("scheduled_date").limit(3),
     me.photos_opt_in ? sb.from("progress_photos").select("id").eq("client_id", me.id).gte("taken_on", weekStart()) : Promise.resolve({ data: [] }),
   ]);
   const [food, water] = await Promise.all([tracksNut() ? foodSummary() : null, waterToday()]);
-  const next = wos?.[0];
+  const next = wos?.[0] ? { ...wos[0], name: wos[0].workouts?.name || "Workout", notes: wos[0].workouts?.notes } : null;
   const first = me.full_name?.split(" ")[0] || "";
   const { stats, activeDays } = eng; const st = stats.streak;
   const monthStart = today().slice(0, 8) + "01";
@@ -893,14 +922,40 @@ function activityForm(el, after) {
 }
 
 async function clientWorkouts() {
-  const { data } = await sb.from("workouts").select("*, workout_items(count)").eq("client_id", me.id).order("scheduled_date", { ascending: false, nullsFirst: true });
-  const open = (data || []).filter((w) => !w.completed_at); const done = (data || []).filter((w) => w.completed_at);
-  const item = (w) => `<a class="list-item" href="#/workout/${w.id}"><div class="grow"><b>${esc(w.name)}</b>
-    <div class="muted">${w.workout_items?.[0]?.count || 0} exercises${w.scheduled_date ? ", " + fmtDate(w.scheduled_date) : ""}</div></div>
-    ${w.completed_at ? `<span class="chip good">Done</span>` : `<span class="chip on">To do</span>`}</a>`;
+  const [{ data: ss }, { data: ws }] = await Promise.all([
+    sb.from("workout_sessions").select("*, workouts(name)").eq("client_id", me.id).order("scheduled_date"),
+    sb.from("workouts").select("id, name, created_at, workout_items(count)").eq("client_id", me.id).order("created_at", { ascending: false }),
+  ]);
+  const S = ss || [], W = ws || [];
+  const nItems = (wid) => W.find((w) => w.id === wid)?.workout_items?.[0]?.count || 0;
+  const open = S.filter((x) => !x.completed_at), done = S.filter((x) => x.completed_at).sort((a, b) => b.completed_at.localeCompare(a.completed_at));
+  const unplanned = W.filter((w) => !S.some((x) => x.workout_id === w.id && !x.completed_at));
+  const item = (x) => { const late = !x.completed_at && x.scheduled_date < today();
+    return `<a class="list-item" href="#/workout/${x.id}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
+      <div class="muted">${nItems(x.workout_id)} exercises, ${x.completed_at ? `done ${fmtDate(x.completed_at)}` : x.scheduled_date === today() ? "today" : fmtDate(x.scheduled_date)}${late ? " (missed, you can still do it)" : ""}</div></div>
+      ${x.completed_at ? `<span class="chip good">${ICON.check} Done</span>` : `<span class="chip ${late ? "warn" : "on"}">${late ? "Catch up" : "To do"}</span>`}</a>`; };
   render(`<h1>Workouts</h1>
-    <div class="card"><h3>Up next</h3>${open.map(item).join("") || `<div class="empty">Nothing scheduled yet.</div>`}</div>
-    <div class="card"><h3>Completed</h3>${done.map(item).join("") || `<div class="empty">Your finished sessions will show here.</div>`}</div>`);
+    <div class="card"><h3>Up next</h3>${open.map(item).join("") || `<div class="empty">Nothing planned. Pick a workout below and choose a day.</div>`}</div>
+    ${unplanned.length ? `<div class="card"><h3>Do again or plan</h3><p class="muted" style="margin:0 0 6px">Repeat any workout on a day that suits you. It stays the same workout, and every time is tracked.</p>
+      ${unplanned.map((w) => `<div class="list-item"><div class="grow"><b>${esc(w.name)}</b><div class="muted">${w.workout_items?.[0]?.count || 0} exercises${S.some((x) => x.workout_id === w.id) ? `, done ${S.filter((x) => x.workout_id === w.id && x.completed_at).length}×` : ""}</div></div>
+        <button class="small secondary" data-plan="${w.id}">Plan a day</button></div>`).join("")}</div>` : ""}
+    <div class="card"><h3>Completed</h3>${done.slice(0, 30).map(item).join("") || `<div class="empty">Your finished sessions will show here.</div>`}</div>`);
+  $$("[data-plan]").forEach((b) => (b.onclick = () => planDay(b.dataset.plan, (sid) => go("workout/" + sid))));
+}
+// Pick a day for a workout (repeat or first time). No copy is made: the day is added to the same workout.
+function planDay(workoutId, then, { title = "Which day?", sessionId = null, current = null } = {}) {
+  document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="pdSheet" role="dialog" aria-label="${esc(title)}"><div class="picker-box">
+    <div class="row between"><h2 style="margin:0">${esc(title)}</h2><button type="button" class="small" id="pdX">Cancel</button></div>
+    <form id="pdF"><div class="row" style="gap:6px;flex-wrap:wrap;margin:10px 0">${[["Today", 0], ["Tomorrow", 1], ["In 2 days", 2], ["Next week", 7]].map(([l, n]) => `<button type="button" class="chip" data-in="${n}">${l}</button>`).join("")}</div>
+      <label for="pdD">Or pick a date</label><input id="pdD" type="date" min="${today()}" value="${current || today()}" required>
+      <button class="block" style="margin-top:12px">${sessionId ? "Move it" : "Plan it"}</button></form></div></div>`);
+  const close = () => $("#pdSheet")?.remove(); $("#pdX").onclick = close;
+  const iso = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString("en-CA"); };
+  $$("#pdSheet [data-in]").forEach((c) => (c.onclick = () => { $("#pdD").value = iso(+c.dataset.in); $$("#pdSheet [data-in]").forEach((x) => x.classList.toggle("on", x === c)); }));
+  $("#pdF").onsubmit = async (e) => { e.preventDefault(); const d = $("#pdD").value; if (!d) return;
+    const { data, error } = sessionId ? await sb.from("workout_sessions").update({ scheduled_date: d }).eq("id", sessionId).select().single()
+      : await sb.from("workout_sessions").insert({ workout_id: workoutId, client_id: me.id, scheduled_date: d }).select().single();
+    if (fail(error)) return; close(); toast(sessionId ? `Moved to ${d === today() ? "today" : fmtDate(d)}` : `Planned for ${d === today() ? "today" : fmtDate(d)}`); then?.(data.id, d); };
 }
 
 // ---------------------------------------------------------------- offline sets
@@ -940,6 +995,7 @@ function celebratePB(name, what) {
 
 // ---------------------------------------------------------------- guided workout session
 // Overview first, then one exercise per screen: demo, sets, rest timer, last time, next.
+const DIFF = ["Very easy", "Easy", "Just right", "Hard", "Very hard"];
 const sessKey = (wid) => `or-sess-${me.id}-${wid}`;
 function readSess(wid) { try { return JSON.parse(localStorage.getItem(sessKey(wid))) || null; } catch { return null; } }
 function writeSess(wid, st) { try { localStorage.setItem(sessKey(wid), JSON.stringify(st)); } catch {} }
@@ -950,44 +1006,57 @@ const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); const h = 
 const setLabel = (l) => (l.seconds && !l.reps ? `${l.seconds}s` : `${l.reps ?? "–"}`) + (l.weight_kg ? ` × ${l.weight_kg} kg` : "");
 
 async function loadWorkout(id) {
-  const [{ data: w, error }, logs] = await Promise.all([sb.from("workouts").select("*, workout_items(*, exercises(*))").eq("id", id).single(), loadLogs(me.id)]);
-  if (error || !w) return null;
+  let { data: sx } = await sb.from("workout_sessions").select("*").eq("id", id).limit(1); let ses = sx?.[0] || null;
+  const wid = ses ? ses.workout_id : id;
+  const [{ data: w0, error }, logs, { data: sess }] = await Promise.all([sb.from("workouts").select("*, workout_items(*, exercises(*))").eq("id", wid).single(), loadLogs(me.id),
+    sb.from("workout_sessions").select("*").eq("workout_id", wid).order("scheduled_date")]);
+  if (error || !w0) return null;
+  if (!ses) ses = (sess || []).find((x) => !x.completed_at) || (sess || []).slice(-1)[0] || null;
+  // the workout carries this day's status, so every screen reads it the same way
+  const w = { ...w0, session_id: ses?.id || null, scheduled_date: ses?.scheduled_date || null, completed_at: ses?.completed_at || null,
+    duration_seconds: ses?.duration_seconds ?? null, difficulty: ses?.difficulty ?? null, client_feedback: ses?.client_feedback ?? null };
   const items = (w.workout_items || []).sort((a, b) => a.position - b.position).filter((it) => it.exercises);
   const order = SECTIONS.flatMap((sec) => items.filter((it) => sectionOf(it) === sec.key));
-  const queued = readQ();
-  const mine = [...logs.filter((l) => order.some((i) => i.id === l.workout_item_id)), ...queued.filter((q) => order.some((i) => i.id === q.workout_item_id)).map((q) => ({ ...q, id: "queued" }))];
-  // earlier sessions of each exercise, newest first: [{date, sets:[...]}]
+  const queued = readQ(); const inThis = (l) => order.some((i) => i.id === l.workout_item_id) && (l.session_id || null) === (ses?.id || null);
+  const mine = ses ? [...logs.filter(inThis), ...queued.filter(inThis).map((q) => ({ ...q, id: "queued" }))] : [];
+  // earlier times this exercise was done (any workout, any day), newest first: [{date, sets:[...]}]
   const history = (exId) => {
-    const prev = logs.filter((l) => l.workout_items?.exercise_id === exId && !order.some((i) => i.id === l.workout_item_id));
-    const by = {}; prev.forEach((l) => (by[l.workout_item_id] ??= []).push(l));
+    const prev = logs.filter((l) => l.workout_items?.exercise_id === exId && !inThis(l));
+    const by = {}; prev.forEach((l) => (by[l.session_id || l.workout_item_id] ??= []).push(l));
     return Object.values(by).map((sets) => ({ date: sets[0].logged_at, sets: sets.sort((a, b) => a.set_number - b.set_number) })).sort((a, b) => b.date.localeCompare(a.date));
   };
   const [urls, { data: nrows }] = await Promise.all([signedMap(order.map((i) => i.exercises)),
-    order.length ? sb.from("item_notes").select("workout_item_id,note").in("workout_item_id", order.map((i) => i.id)) : Promise.resolve({ data: [] })]);
+    ses && order.length ? sb.from("item_notes").select("workout_item_id,note").eq("session_id", ses.id) : Promise.resolve({ data: [] })]);
   const notes = Object.fromEntries((nrows || []).map((n) => [n.workout_item_id, n.note]));
-  return { w, order, logs, mine, history, urls, notes };
+  return { w, order, logs, mine, history, urls, notes, ses, sessions: sess || [] };
 }
 
 async function workoutView(id) {
   const d = await loadWorkout(id); if (!d) return render(`<div class="empty">Workout not found.</div>`);
-  const { w, order, mine, history } = d;
-  const st = readSess(id);
+  const { w, order, mine, history } = d; const sk = w.session_id || w.id;
+  const st = readSess(sk);
   const doneSets = mine.length, totalSets = order.reduce((s, it) => s + (it.target_sets || 3), 0);
+  const others = (d.sessions || []).filter((x) => x.id !== w.session_id);
   render(`<button class="back" onclick="location.hash='#/workouts'">Back</button>
     <h1>${esc(w.name)}</h1>
+    ${w.scheduled_date ? `<p class="muted" style="margin-top:-6px">${w.completed_at ? "Done" : w.scheduled_date === today() ? "Planned for today" : w.scheduled_date < today() ? `Planned for ${fmtDate(w.scheduled_date)}, you can still do it` : `Planned for ${fmtDate(w.scheduled_date)}`}</p>` : ""}
     <div class="ov-stats"><div><b>${order.length}</b><span>exercises</span></div><div><b>${totalSets}</b><span>sets</span></div><div><b>~${estMinutes(order)}</b><span>minutes</span></div></div>
     ${w.notes ? `<div class="card coach-note"><span class="muted">From your coach</span><p style="margin:4px 0 0">${esc(w.notes)}</p></div>` : ""}
     ${w.completed_at ? `<div class="card" style="text-align:center"><span class="chip good">Completed ${fmtDate(w.completed_at)}${w.duration_seconds ? ` in ${clock(w.duration_seconds * 1000)}` : ""}</span></div>` : ""}
     ${SECTIONS.map((sec) => { const its = order.filter((it) => sectionOf(it) === sec.key); return its.length ? `<div class="sec"><h2>${sec.key}</h2><span class="muted">${its.length}</span></div>
       <div class="card ov-list">${its.map((it) => { const ex = it.exercises; const mv = moveFor(ex); const n = order.indexOf(it) + 1; const last = history(ex.id)[0];
         const dn = mine.filter((l) => l.workout_item_id === it.id).length;
-        return `<a class="ov-item" href="#/session/${w.id}/${n - 1}"><span class="thumb">${mv ? moveSvg(mv, { animate: false, label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
+        return `<a class="ov-item" href="#/session/${sk}/${n - 1}"><span class="thumb">${mv ? moveSvg(mv, { animate: false, label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
           <div class="grow"><b>${n}. ${esc(ex.name)}</b><div class="muted">${esc(targetText(it))}</div>${last ? `<div class="muted">Last time: ${last.sets.map(setLabel).join(", ")}</div>` : ""}</div>
           ${dn ? `<span class="chip ${dn >= (it.target_sets || 3) ? "good" : "on"}">${dn}/${it.target_sets || 3}</span>` : ""}</a>`; }).join("")}</div>` : ""; }).join("")
       || `<div class="empty">No exercises yet.</div>`}
-    ${order.length && !w.completed_at ? `<div class="ov-go">${st || doneSets ? `<button class="block" onclick="location.hash='#/session/${w.id}'">Resume workout${st ? ` (exercise ${(st.idx || 0) + 1} of ${order.length}, ${clock(sessElapsed(st))} in)` : ""}</button>`
-      : `<button class="block" onclick="location.hash='#/session/${w.id}'">Start workout</button>`}</div>` : ""}`);
+    ${others.length ? `<div class="card"><h3>Other days for this workout</h3>${others.map((x) => `<a class="list-item" href="#/workout/${x.id}"><div class="grow">${x.scheduled_date === today() ? "Today" : fmtDate(x.scheduled_date)}</div>
+      ${x.completed_at ? `<span class="chip good">${ICON.check} Done</span>` : `<span class="chip ${x.scheduled_date < today() ? "warn" : "on"}">${x.scheduled_date < today() ? "Catch up" : "To do"}</span>`}</a>`).join("")}</div>` : ""}
+    ${w.completed_at ? `<button class="block secondary" id="again" style="margin-top:10px">Do it again on another day</button>` : ""}
+    ${order.length && !w.completed_at ? `<div class="ov-go">${st || doneSets ? `<button class="block" onclick="location.hash='#/session/${sk}'">Resume workout${st ? ` (exercise ${(st.idx || 0) + 1} of ${order.length}, ${clock(sessElapsed(st))} in)` : ""}</button>`
+      : `<button class="block" onclick="location.hash='#/session/${sk}'">Start workout</button>`}</div>` : ""}`);
   startMoves($("#view"));
+  $("#again")?.addEventListener("click", () => planDay(w.id, (sid) => go("workout/" + sid), { title: "Do it again on…" }));
 }
 
 // Countdown used for rest and timed sets. Beeps, vibrates and flashes when it ends.
@@ -1022,7 +1091,14 @@ function runTimer(box, { secs, kind = "Rest", next = "", onEnd }) {
 }
 
 async function sessionView(id, startAt) {
-  const d = await loadWorkout(id); if (!d) return render(`<div class="empty">Workout not found.</div>`);
+  let d = await loadWorkout(id); if (!d) return render(`<div class="empty">Workout not found.</div>`);
+  if (!d.ses || d.ses.completed_at) {
+    // no open day for this workout: it's being done today
+    const { data: ns, error: ne } = await sb.from("workout_sessions").insert({ workout_id: d.w.id, client_id: me.id, scheduled_date: today() }).select().single();
+    if (fail(ne)) return go("workout/" + id);
+    return go(`session/${ns.id}${startAt != null && startAt !== "" ? "/" + startAt : ""}`);
+  }
+  const sid = d.ses.id; id = sid;
   const { w, order, logs, history } = d; let mine = d.mine; const notes = d.notes || {};
   if (!order.length) return go("workout/" + id);
   if (w.completed_at) return go("workout/" + id);
@@ -1098,7 +1174,7 @@ async function sessionView(id, startAt) {
 
   const saveSet = async (row, it) => {
     const vals = Object.fromEntries($$("input", row).map((i) => [i.dataset.f, num(i.value)]));
-    const rec = { workout_item_id: it.id, client_id: me.id, set_number: Number(row.dataset.set), ...vals, logged_at: new Date().toISOString() };
+    const rec = { workout_item_id: it.id, session_id: sid, client_id: me.id, set_number: Number(row.dataset.set), ...vals, logged_at: new Date().toISOString() };
     if (row.dataset.log === "queued") return toast("Saved on your phone. It'll sync when you're back online.");
     const fresh = !row.dataset.log;
     const queue = () => { writeQ([...readQ(), rec]); mine.push({ ...rec, id: "queued" }); row.dataset.log = "queued"; row.classList.add("done", "queued"); toast("No signal. Saved on your phone; it'll sync later."); return true; };
@@ -1146,8 +1222,8 @@ async function sessionView(id, startAt) {
     const saveNote = async () => {
       clearTimeout(nT); const v = nBox.value.trim(); if (v === (notes[it.id] || "")) return;
       const stEl = $("#iNoteSt"); if (stEl) stEl.textContent = "Saving…";
-      const { error } = v ? await sb.from("item_notes").upsert({ workout_item_id: it.id, client_id: me.id, note: v, updated_at: new Date().toISOString() }, { onConflict: "workout_item_id" })
-        : await sb.from("item_notes").delete().eq("workout_item_id", it.id);
+      const { error } = v ? await sb.from("item_notes").upsert({ workout_item_id: it.id, session_id: sid, client_id: me.id, note: v, updated_at: new Date().toISOString() }, { onConflict: "workout_item_id,session_id" })
+        : await sb.from("item_notes").delete().eq("workout_item_id", it.id).eq("session_id", sid);
       if (error) { if (stEl) stEl.textContent = navigator.onLine ? "Couldn't save the note. Try again." : "You're offline. The note will save when you type again with signal."; return; }
       if (v) notes[it.id] = v; else delete notes[it.id];
       if ($("#iNoteSt")) $("#iNoteSt").textContent = v ? "Saved. Your coach can see it." : "Note removed.";
@@ -1204,7 +1280,6 @@ async function sessionView(id, startAt) {
       if (tw === pw && tr > pr) return [`${x.exercises.name}: ${tr - pr} more ${tr - pr === 1 ? "rep" : "reps"} than last time`];
       return [];
     });
-    const DIFF = ["Very easy", "Easy", "Just right", "Hard", "Very hard"];
     render(`<div class="sess sum"><div class="sum-head">${medal({ glyph: "✓" }, true, 110)}<h1>Workout complete</h1><p class="muted">${esc(w.name)}</p></div>
       <div class="ov-stats"><div><b>${clock(secs * 1000)}</b><span>duration</span></div><div><b>${exDone}/${order.length}</b><span>exercises</span></div><div><b>${mine.length}</b><span>sets</span></div></div>
       ${volume ? `<p class="muted" style="text-align:center">${volume.toLocaleString("en-ZA")} kg lifted in total</p>` : ""}
@@ -1220,7 +1295,7 @@ async function sessionView(id, startAt) {
       await flushQ();
       const difficulty = +f.d.value, feedback = f.t.value.trim() || null;
       const exNotes = order.filter((x) => notes[x.id]).map((x) => `${x.exercises.name}: ${notes[x.id]}`);
-      const { error } = await sb.from("workouts").update({ completed_at: new Date().toISOString(), duration_seconds: secs, difficulty, client_feedback: feedback }).eq("id", w.id);
+      const { error } = await sb.from("workout_sessions").update({ completed_at: new Date().toISOString(), duration_seconds: secs, difficulty, client_feedback: feedback }).eq("id", sid);
       if (fail(error)) { btn.disabled = false; return; }
       clearSess(id);
       if (me.trainer_id && me.trainer_id !== me.id) await sb.from("messages").insert({ client_id: me.id, sender_id: me.id,
@@ -1239,8 +1314,17 @@ async function signedMap(rows) {
   return Object.fromEntries((data || []).filter((d) => d.signedUrl).map((d) => [d.path, d.signedUrl]));
 }
 // Video links: the coach pastes a YouTube or Vimeo link; anything else opens as a link.
-function cleanUrl(v) { try { const u = new URL(String(v || "").trim()); return u.protocol === "https:" ? u.href : null; } catch { return null; } }
-function ytId(url) { return String(url || "").match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/)?.[1] || null; }
+// Accepts links the way people paste them: without https://, with www., with text around them, http://, YouTube Shorts,
+// youtu.be share links with ?si=... Returns a clean https link, or null if there's no link in it.
+function cleanUrl(v) {
+  const raw = String(v || "").trim(); if (!raw) return null;
+  const found = raw.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>"']*)?/i); if (!found) return null;
+  let t = found[0].replace(/^http:\/\//i, "https://"); if (!/^https:\/\//i.test(t)) t = "https://" + t;
+  try { const u = new URL(t); if (u.protocol !== "https:" || !u.hostname.includes(".")) return null;
+    if (/(^|\.)youtube\.com$|^youtu\.be$/i.test(u.hostname) && ytId(u.href)) return `https://www.youtube.com/watch?v=${ytId(u.href)}`;
+    return u.href; } catch { return null; }
+}
+function ytId(url) { return String(url || "").match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/|v\/)|youtu\.be\/)([\w-]{11})/)?.[1] || null; }
 function vimeoId(url) { return String(url || "").match(/vimeo\.com\/(?:video\/)?(\d{6,})/)?.[1] || null; }
 function linkHtml(link, title = "Demo video") {
   const yt = ytId(link), vm = vimeoId(link);
@@ -1643,6 +1727,8 @@ async function chatView(clientId) {
       : `<div class="card chat-lock"><h3>Chat with your coach</h3><p class="muted" style="margin:0 0 10px">Messaging your coach for advice is included with a pass or a PT plan. You'll still see anything your coach sends you here.</p>
         <button class="block" onclick="location.hash='#/passes'">See passes</button></div>`}</div>`);
   const log = $("#log");
+  const pre = sessionStorage.getItem("or-chat-prefill-" + clientId);
+  if (pre && $("#send")) { $("#send").m.value = pre; sessionStorage.removeItem("or-chat-prefill-" + clientId); setTimeout(() => { $("#send").m.focus(); }, 50); }
   // reactions: one per person per message, like Instagram
   const RX = ["😊", "😠", "😢", "👍", "👎", "❤️"];
   const rx = new Map(); // message id -> [{user_id, emoji}]
@@ -2094,6 +2180,7 @@ async function trainerClient(id) {
       <div class="muted">${esc(c.goal || "No goal set")}</div></div><button class="small" onclick="location.hash='#/chat/${c.id}'">${ICON.chat} Chat</button></div>
       <div style="margin-top:10px">${(c.equipment || []).map((e) => `<span class="chip">${esc(e)}</span>`).join("") || `<span class="muted">Bodyweight only / not set</span>`}</div>
       ${c.weights_note ? `<p style="margin:10px 0 0"><span class="muted">Weights:</span> ${esc(c.weights_note)}</p>` : ""}</div>
+    <div class="card" id="ccal"><div class="empty">Loading calendar…</div></div>
     <form class="card" id="acc"><h3>Access & payment</h3><div class="grid2">
       <div><label>Plan</label><select name="plan">${[["free", "Workouts only"], ["library", "Library subscriber"], ["pt", "PT client"]].map(([k, l]) => `<option value="${k}" ${c.plan === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div><label>Paid until</label><input name="until" type="date" value="${c.access_until || ""}"></div></div>
@@ -2127,10 +2214,11 @@ async function trainerClient(id) {
     const { error } = await sb.from("health_screens").update({ cleared_at: new Date().toISOString() }).eq("client_id", c.id);
     if (!fail(error)) { await sb.from("messages").insert({ client_id: c.id, sender_id: me.id, body: "I've reviewed your health check. You're cleared to train. Let's go!" }); toast("Marked as cleared"); trainerClient(id); }
   });
+  coachCalendar($("#ccal"), c);
   $("#ia")?.addEventListener("submit", async (e) => {
     e.preventDefault(); const t = tpls.find((x) => x.id === $("#iaT").value); if (!t) return;
     const made = await assignTemplate(t, c.id, $("#iaD").value || today());
-    if (made.length) { toast(`Assigned "${t.name}". Adjust it for ${firstName(c)} here, or go back.`); go(`builder/${c.id}/${made[0].id}`); }
+    if (made.length) { toast(made[0].reused ? `Added another day to ${firstName(c)}'s "${t.name}"` : `Assigned "${t.name}". Adjust it for ${firstName(c)} here, or go back.`); if (made[0].reused) trainerClient(id); else go(`builder/${c.id}/${made[0].id}`); }
   });
   $("#nf").onsubmit = async (e) => {
     e.preventDefault(); const body = e.target.b.value.trim(); if (!body) return;
@@ -2340,6 +2428,7 @@ async function builder({ kind, id, clientId }) {
   let items = (isTpl ? (w?.items || []) : (w?.workout_items || []).sort((a, b) => a.position - b.position)).map((i) => ({ ...i, section: sectionOf(i) }));
   let fromTpl = !isTpl ? w?.template_id || null : null;
   const pendingFolder = isTpl && !w ? (sessionStorage.getItem("or-new-folder") || "") : ""; sessionStorage.removeItem("or-new-folder");
+  setTimeout(() => sessionStorage.removeItem("or-new-date"), 0);
   const src = fromTpl ? (templates || []).find((t) => t.id === fromTpl) : null;
   const exOf = (it) => lib.find((x) => x.id === it.exercise_id) || { name: "Removed exercise", equipment: [], muscle_group: "" };
   const owned = c?.equipment || null;
@@ -2406,9 +2495,10 @@ async function builder({ kind, id, clientId }) {
     <form id="wf" novalidate><div class="card">
       ${!w && (templates || []).length ? `<label for="tpl">Start from a saved workout</label><select id="tpl"><option value="">Start blank</option>${templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>` : ""}
       <label for="wn">Workout name</label><input id="wn" name="name" required maxlength="120" value="${esc(w?.name || "")}" placeholder="e.g. Upper body, Glute focus, Full body, Core">
-      ${isTpl ? `<label for="wfo">Save in</label><select id="wfo" name="folder">${folderOptions(folders, w?.folder_id || pendingFolder || "", !w ? myClients : [])}</select>
+      ${isTpl ? `<label for="wfo">Save in</label><select id="wfo" name="folder">${folderOptions([], "", !w ? myClients : [])}</select>
         <p class="muted" id="wfoHint" style="margin:4px 0 0"></p>`
-        : `<div class="grid2"><div><label for="wd">Date</label><input id="wd" name="date" type="date" value="${w?.scheduled_date || today()}"></div><div></div></div>
+        : `<div class="grid2"><div><label for="wd">${w ? "Next planned day" : "Day"}</label><input id="wd" name="date" type="date" value="${w?.scheduled_date || sessionStorage.getItem("or-new-date") || today()}"></div><div></div></div>
+        ${w ? `<p class="muted" style="margin:4px 0 0">To repeat it on more days, use the calendar on ${esc(who)}'s page. It stays one workout.</p>` : ""}
         <p class="muted" style="margin:4px 0 0">Saves in ${esc(who)}'s folder.</p>`}
       <label for="wno">Notes for the whole workout</label><textarea id="wno" name="notes" placeholder="Focus for today, how it should feel">${esc(w?.notes || "")}</textarea>
       ${c ? `<p class="muted" style="margin-top:8px">${esc(who)}'s equipment: ${(c.equipment || []).map(esc).join(", ") || "not set"}${c.weights_note ? `. Weights: ${esc(c.weights_note)}` : ""}</p>` : ""}
@@ -2419,7 +2509,7 @@ async function builder({ kind, id, clientId }) {
       <div class="grid2" style="margin-top:10px"><button type="button" class="secondary" id="saveNew">${isTpl ? (w ? "Save as a new workout" : "Save and assign") : "Also save to my workouts"}</button>
       ${w ? `<button type="button" class="danger" id="del">Delete</button>` : `<button type="button" class="ghost" onclick="location.hash='${back}'">Cancel</button>`}</div></div></form>`);
   // ---------- folder choice
-  const folderValue = () => { const v = $("#wfo")?.value || ""; return v && !v.startsWith("client:") && v !== "__new" ? v : null; };
+  const folderValue = () => (isTpl && w?.folder_id) || null; // folders are retired: workouts keep any old folder but none are offered
   const toClient = () => { const v = $("#wfo")?.value || ""; return v.startsWith("client:") ? v.slice(7) : null; };
   const folderHint = () => { const h = $("#wfoHint"); if (!h) return; const cid = toClient();
     h.innerHTML = cid ? `Saves as ${esc(firstName((myClients || []).find((x) => x.id === cid) || {}))}'s own workout, without a date. <label class="check" style="margin-top:6px"><input type="checkbox" id="keepMaster"><span>Also keep a master copy in my library</span></label>`
@@ -2508,7 +2598,8 @@ async function builder({ kind, id, clientId }) {
       clearDraft(); toast(w ? "Changes saved" : "Saved to your workouts"); return go(t.folder_id ? "folder/" + t.folder_id : "workouts");
     }
     const list = ordered();
-    const row = { trainer_id: me.id, client_id: clientId, name: f.name.value.trim(), scheduled_date: f.date.value || null, notes: f.notes.value || null, template_id: fromTpl };
+    const row = { trainer_id: me.id, client_id: clientId, name: f.name.value.trim(), notes: f.notes.value || null, template_id: fromTpl };
+    if (!w) row.scheduled_date = f.date.value || null; // a new workout's first day is created with it
     const { data: saved, error } = w ? await sb.from("workouts").update(row).eq("id", w.id).select().single() : await sb.from("workouts").insert(row).select().single();
     if (fail(error)) { btn.disabled = false; return; }
     // Keep existing items (so logged sets stay linked), update or add the rest, remove dropped ones
@@ -2520,7 +2611,14 @@ async function builder({ kind, id, clientId }) {
     if (existing.length) { const { error: ue } = await sb.from("workout_items").upsert(existing); if (fail(ue)) { btn.disabled = false; return; } }
     if (fresh.length) { const { error: ie } = await sb.from("workout_items").insert(fresh);
       if (ie) { if (!w) await sb.from("workouts").delete().eq("id", saved.id); fail(ie); btn.disabled = false; toast("Couldn't save the exercises. Nothing was lost on this screen: try Save again."); return; } }
-    if (!w && clientId !== me.id) await sb.from("messages").insert({ client_id: clientId, sender_id: me.id, body: `New workout ready: "${saved.name}"` });
+    // editing: a changed date moves the next open day (or adds one); finished days are never touched
+    if (w && f.date.value && f.date.value !== (w.scheduled_date || "")) {
+      const { data: open } = await sb.from("workout_sessions").select("id").eq("workout_id", w.id).is("completed_at", null).order("scheduled_date").limit(1);
+      const { error: se } = open?.[0] ? await sb.from("workout_sessions").update({ scheduled_date: f.date.value }).eq("id", open[0].id)
+        : await sb.from("workout_sessions").insert({ workout_id: w.id, client_id: clientId, scheduled_date: f.date.value });
+      fail(se);
+    }
+    if (!w && clientId !== me.id) await sb.from("messages").insert({ client_id: clientId, sender_id: me.id, body: `New workout ready${row.scheduled_date ? ` for ${fmtDate(row.scheduled_date)}` : ""}: "${saved.name}"` });
     clearDraft(); toast(`Saved ${who}'s workout`); go("client/" + clientId);
   };
   $("#saveNew").onclick = async () => {
@@ -2608,9 +2706,32 @@ async function exerciseEditor(id) {
     </form>`);
   $$("#eq .chip, #ty .chip, #gf .chip").forEach((c) => (c.onclick = () => c.classList.toggle("on")));
   const ytHref = () => ($("#ytFind").href = `https://www.youtube.com/results?search_query=${encodeURIComponent(($("#ef").name.value || "exercise") + " exercise how to")}`);
-  const vuPrev = () => { const v = $("#vu").value.trim(); $("#vuPrev").innerHTML = v && cleanUrl(v) ? linkHtml(v, "Preview") : v ? `<p class="muted" style="color:var(--warn)">That link doesn't look right.</p>` : ""; };
+  // the pasted link is tidied straight away (https added, YouTube share/Shorts links turned into normal ones)
+  const vuPrev = () => { const v = $("#vu").value.trim(); const c = cleanUrl(v); if (c && c !== v) $("#vu").value = c;
+    $("#vuPrev").innerHTML = c ? linkHtml(c, "Preview") : v ? `<p class="muted" style="color:var(--warn)">There's no web link in that. Open the video, tap Share, then Copy link, and paste it here.</p>` : ""; };
   $("#ef").name.addEventListener("input", ytHref); ytHref();
-  $("#vu").addEventListener("change", vuPrev); vuPrev();
+  $("#vu").addEventListener("change", vuPrev); $("#vu").addEventListener("paste", () => setTimeout(vuPrev, 0)); vuPrev();
+  // ---------- draft: everything typed is kept on this phone until it's saved
+  const xKey = `or-exdraft-${me.id}-${id || "new"}`;
+  const xSnap = () => { const f = $("#ef"); const vals = {}; [...f.elements].forEach((el) => { if (el.name && el.type !== "file" && el.type !== "submit") vals[el.name] = el.value; });
+    return { vals, eq: $$("#eq .chip.on").map((c) => c.dataset.e), ty: $$("#ty .chip.on").map((c) => c.dataset.t), gf: $$("#gf .chip.on").map((c) => c.dataset.g),
+      mu: $$("#mu .chip").filter((c) => c.dataset.st).map((c) => [c.dataset.m, c.dataset.st]), at: Date.now() }; };
+  const xOrig = JSON.stringify({ ...xSnap(), at: 0 });
+  const xSave = () => { if (!$("#ef")) return; try { const sn = xSnap(); if (JSON.stringify({ ...sn, at: 0 }) === xOrig) localStorage.removeItem(xKey); else localStorage.setItem(xKey, JSON.stringify(sn)); } catch {} };
+  const xClear = () => { try { localStorage.removeItem(xKey); } catch {} };
+  $("#ef").addEventListener("input", xSave); $("#ef").addEventListener("change", xSave); $("#ef").addEventListener("click", () => setTimeout(xSave, 0));
+  let xd = null; try { xd = JSON.parse(localStorage.getItem(xKey) || "null"); } catch {}
+  if (xd?.vals) {
+    const when = new Date(xd.at).toLocaleString("en-ZA", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    $("#ef").insertAdjacentHTML("beforebegin", `<div class="card nudge draft" id="xBar"><b>Unsaved changes from ${esc(when)}</b><p class="muted" style="margin:2px 0 8px">${esc(xd.vals.name || "Untitled exercise")}</p>
+      <div class="row" style="gap:8px"><button type="button" class="small" id="xUse">Restore</button><button type="button" class="small ghost" id="xNo">Discard</button></div></div>`);
+    $("#xUse").onclick = () => { const f = $("#ef");
+      Object.entries(xd.vals).forEach(([k, v]) => { const el = f.elements[k]; if (el && el.type !== "file") el.value = v; });
+      [["#eq", "e", xd.eq], ["#ty", "t", xd.ty], ["#gf", "g", xd.gf]].forEach(([sel, key, on]) => $$(`${sel} .chip`).forEach((c) => c.classList.toggle("on", (on || []).includes(c.dataset[key]))));
+      const mu = new Map(xd.mu || []); $$("#mu .chip").forEach((c) => { const st = mu.get(c.dataset.m) || ""; c.dataset.st = st; c.classList.remove("p", "s"); if (st) c.classList.add(st); });
+      $("#xBar").remove(); vuPrev(); f.dm.dispatchEvent(new Event("change")); toast("Draft restored"); };
+    $("#xNo").onclick = () => { xClear(); $("#xBar").remove(); };
+  }
   $("#tyAdd").onclick = () => {
     const v = $("#tyNew").value.trim().replace(/\s+/g, " "); if (!v) return;
     const name = v[0].toUpperCase() + v.slice(1);
@@ -2673,40 +2794,136 @@ async function exerciseEditor(id) {
       easier: f.ez.value.trim() || null, harder: f.hz.value.trim() || null, modifications: f.mods.value.trim() || null, easier_id: f.ezId.value || null, harder_id: f.hzId.value || null };
     if (!row.muscles.length) { row.muscles = null; row.muscles2 = row.muscles2.length ? row.muscles2 : null; }
     if (row.muscles2 && !row.muscles2.length) row.muscles2 = null;
-    if (f.vu.value.trim() && !row.video_url) { btn.disabled = false; return toast("That video link doesn't look right. Copy it from the Share button."); }
+    if (f.vu.value.trim() && !row.video_url) { btn.disabled = false; $("#vu").classList.add("bad"); $("#vu").scrollIntoView({ block: "center", behavior: "smooth" }); return toast("There's no web link in the video box. Paste the link from the video's Share button, or clear the box."); }
     const { data: savedEx, error } = isNew ? await sb.from("exercises").insert(row).select().single() : await sb.from("exercises").update(row).eq("id", id).select().single();
     btn.disabled = false; btn.textContent = "Save to library";
     if (fail(error)) return;
-    toast("Saved to library"); go("library");
+    xClear(); toast("Saved to library"); go("library");
   };
 }
 
 // Copy a saved workout into a client's programme, once or weekly. Returns the new workouts.
-async function assignTemplate(t, clientId, start, weeks = 1, notify = true) {
-  const made = [];
-  for (let k = 0; k < weeks; k++) {
-    const d = start ? new Date(start) : null; d?.setDate(d.getDate() + 7 * k);
-    const { data: wk, error } = await sb.from("workouts").insert({ trainer_id: me.id, client_id: clientId, name: weeks > 1 ? `${t.name} (week ${k + 1})` : t.name,
-      scheduled_date: d ? d.toISOString().slice(0, 10) : null, notes: t.notes || null, template_id: t.id || null }).select().single();
-    if (fail(error)) return made;
-    const rows = (t.items || []).map((i, pos) => ({ ...stripItem(i), section: sectionOf(i), workout_id: wk.id, position: pos }));
+// Give a client a workout on one or more days. The client gets ONE copy (so the coach can tailor it without changing
+// the master); every further day is just a date on that same copy, never another copy. If the client already has a
+// copy of this workout it's reused. `start` + `weeks` plans the same weekday each week; `opts.dates` plans exact days.
+async function assignTemplate(t, clientId, start, weeks = 1, notify = true, opts = {}) {
+  const dates = opts.dates || (start ? Array.from({ length: weeks }, (_, k) => { const d = new Date(start + "T12:00:00"); d.setDate(d.getDate() + 7 * k); return d.toLocaleDateString("en-CA"); }) : []);
+  let wk = null;
+  if (t.id && opts.reuse !== false) { const { data: ex } = await sb.from("workouts").select("*").eq("client_id", clientId).eq("template_id", t.id).order("created_at", { ascending: false }).limit(1); wk = ex?.[0] || null; }
+  let fresh = false;
+  if (!wk) {
+    const { data, error } = await sb.from("workouts").insert({ trainer_id: me.id, client_id: clientId, name: t.name, scheduled_date: dates[0] || null, notes: t.notes || null, template_id: t.id || null }).select().single();
+    if (fail(error)) return [];
+    const rows = (t.items || []).map((i, pos) => ({ ...stripItem(i), section: sectionOf(i), workout_id: data.id, position: pos }));
     const { error: ie } = rows.length ? await sb.from("workout_items").insert(rows) : { error: null };
     // never leave a workout without its exercises: undo the empty workout if the exercises didn't save
-    if (ie) { await sb.from("workouts").delete().eq("id", wk.id); fail(ie); return made; }
-    made.push(wk);
+    if (ie) { await sb.from("workouts").delete().eq("id", data.id); fail(ie); return []; }
+    wk = data; fresh = true;
   }
-  if (notify && made.length && clientId !== me.id) await sb.from("messages").insert({ client_id: clientId, sender_id: me.id,
-    body: weeks > 1 ? `Your new ${weeks}-week programme is ready: "${t.name}"` : `New workout ready for ${fmtDate(made[0].scheduled_date)}: "${t.name}"` });
-  return made;
+  const rest = fresh ? dates.slice(1) : dates; // a new copy got its first day automatically
+  if (rest.length) { const { error: se } = await sb.from("workout_sessions").insert(rest.map((d) => ({ workout_id: wk.id, client_id: clientId, scheduled_date: d }))); if (fail(se)) return [wk]; }
+  wk.reused = !fresh; wk.dates = dates;
+  if (notify && dates.length && clientId !== me.id) await sb.from("messages").insert({ client_id: clientId, sender_id: me.id,
+    body: dates.length > 1 ? `"${t.name}" is planned for ${dates.length} days, starting ${fmtDate(dates[0])}` : `New workout ready for ${fmtDate(dates[0])}: "${t.name}"` });
+  return [wk];
+}
+// Plan days for a workout (coach): one date, or the same day every week for a few weeks.
+function coachPlan({ title, date = today(), then }) {
+  document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="cpSheet" role="dialog" aria-label="${esc(title)}"><div class="picker-box">
+    <div class="row between"><h2 style="margin:0">${esc(title)}</h2><button type="button" class="small" id="cpX">Cancel</button></div>
+    <form id="cpF"><label for="cpD">Day</label><input id="cpD" type="date" value="${date}" required>
+      <label for="cpW">Repeat</label><select id="cpW">${[1, 2, 3, 4, 6, 8, 12].map((n) => `<option value="${n}">${n === 1 ? "Just this day" : `Same day every week for ${n} weeks`}</option>`).join("")}</select>
+      <p class="muted" id="cpHint" style="margin:6px 0 0">It stays one workout. Each day shows separately for your client and on your calendar, with its own tick.</p>
+      <button class="block" style="margin-top:12px">Plan it</button></form></div></div>`);
+  const close = () => $("#cpSheet")?.remove(); $("#cpX").onclick = close;
+  $("#cpF").onsubmit = (e) => { e.preventDefault(); const d0 = $("#cpD").value; if (!d0) return; const n = +$("#cpW").value;
+    const dates = Array.from({ length: n }, (_, k) => { const d = new Date(d0 + "T12:00:00"); d.setDate(d.getDate() + 7 * k); return d.toLocaleDateString("en-CA"); });
+    close(); then(dates); };
+}
+// Month calendar of a client's planned days: green tick done, orange planned, orange ! missed (with Follow up).
+async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
+  const first = new Date(month + "-01T12:00:00"); const y = first.getFullYear(), m = first.getMonth();
+  const from = new Date(y, m, 1 - ((first.getDay() + 6) % 7)), to = new Date(from); to.setDate(to.getDate() + 41);
+  const iso = (d) => d.toLocaleDateString("en-CA");
+  const [{ data: ss }, { data: ws }, { data: tpls }] = await Promise.all([
+    sb.from("workout_sessions").select("*, workouts(name)").eq("client_id", c.id).gte("scheduled_date", iso(from)).lte("scheduled_date", iso(to)).order("scheduled_date"),
+    sb.from("workouts").select("id, name, template_id, workout_items(count)").eq("client_id", c.id).order("name"),
+    sb.from("workout_templates").select("*").order("name"),
+  ]);
+  const S = ss || [], W = ws || [], T = tpls || [];
+  const byDay = {}; S.forEach((x) => (byDay[x.scheduled_date] ||= []).push(x));
+  const state = (list) => !list?.length ? "" : list.every((x) => x.completed_at) ? "done" : list.some((x) => !x.completed_at && x.scheduled_date < today()) ? "missed" : "planned";
+  const sel = pick || (month === today().slice(0, 7) ? today() : null);
+  const days = Array.from({ length: 42 }, (_, k) => { const d = new Date(from); d.setDate(d.getDate() + k); return d; });
+  const monthDone = S.filter((x) => x.completed_at && x.scheduled_date.startsWith(month)).length, monthPlanned = S.filter((x) => x.scheduled_date.startsWith(month)).length;
+  const missed = S.filter((x) => !x.completed_at && x.scheduled_date < today());
+  const prev = new Date(y, m - 1, 1), next = new Date(y, m + 1, 1); const ym = (d) => iso(d).slice(0, 7);
+  el.innerHTML = `<div class="row between"><h3 style="margin:0">${first.toLocaleDateString("en-ZA", { month: "long", year: "numeric" })}</h3>
+      <div class="row" style="gap:4px"><button type="button" class="small ghost" data-mo="${ym(prev)}" aria-label="Previous month">‹</button><button type="button" class="small ghost" data-mo="${today().slice(0, 7)}">Today</button><button type="button" class="small ghost" data-mo="${ym(next)}" aria-label="Next month">›</button></div></div>
+    <p class="muted" style="margin:4px 0 8px">${monthDone} of ${monthPlanned} planned ${monthPlanned === 1 ? "workout" : "workouts"} done this month${missed.length ? `. <b class="warnt">${missed.length} missed</b>` : ""}.</p>
+    <div class="ccal"><div class="ccal-h">${["M", "T", "W", "T", "F", "S", "S"].map((d) => `<span>${d}</span>`).join("")}</div>
+      <div class="ccal-g">${days.map((d) => { const k = iso(d); const st = state(byDay[k]); const n = byDay[k]?.length || 0;
+        return `<button type="button" class="ccd ${d.getMonth() !== m ? "out" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
+          <span class="n">${d.getDate()}</span>${st === "done" ? `<i class="mk">${ICON.check}</i>` : st === "missed" ? `<i class="mk">!</i>` : st ? `<i class="mk dot"></i>` : ""}</button>`; }).join("")}</div>
+      <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span></div></div>
+    <div id="cday"></div>`;
+  const drawDay = (k) => {
+    const list = byDay[k] || []; const past = k < today();
+    $("#cday", el).innerHTML = `<div class="cday"><div class="row between"><b>${new Date(k + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</b>
+        <button type="button" class="small" id="cdAdd">${ICON.plus} Add workout</button></div>
+      ${list.map((x) => { const miss = !x.completed_at && x.scheduled_date < today();
+        return `<div class="list-item cd-item ${x.completed_at ? "done" : miss ? "missed" : "planned"}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
+          <div class="muted">${x.completed_at ? `Done ${fmtTime(x.completed_at)}${x.duration_seconds ? `, ${Math.round(x.duration_seconds / 60)} min` : ""}${x.difficulty ? `, felt ${DIFF[x.difficulty - 1].toLowerCase()}` : ""}` : miss ? "Not done yet" : "Planned"}</div>
+          ${x.client_feedback ? `<p class="muted fb-note">"${esc(x.client_feedback)}"</p>` : ""}</div>
+          <div class="cd-act">${miss ? `<button type="button" class="small warnb" data-fu="${x.id}">Follow up</button>` : ""}
+            <a class="small secondary btnlike" href="#/builder/${c.id}/${x.workout_id}">Edit</a>
+            <button type="button" class="small secondary" data-rep="${x.id}">Repeat</button>
+            ${!x.completed_at ? `<button type="button" class="small ghost" data-mv="${x.id}">Move</button><button type="button" class="small ghost" data-rm="${x.id}">Remove</button>` : ""}</div></div>`; }).join("")
+        || `<p class="muted" style="margin:6px 0 0">${past ? "Nothing was planned this day." : "Nothing planned yet. Tap Add workout."}</p>`}</div>`;
+    $("#cdAdd", el).onclick = () => addToDay(k);
+    $$("[data-fu]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.fu);
+      sessionStorage.setItem("or-chat-prefill-" + c.id, `Hi ${firstName(c)}, I see "${x.workouts?.name || "your workout"}" from ${fmtDate(x.scheduled_date)} isn't done yet. How are you doing? Anything getting in the way, or should we adjust it?`);
+      go("chat/" + c.id); }));
+    $$("[data-rep]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.rep);
+      const d = new Date(Math.max(Date.now(), new Date(x.scheduled_date + "T12:00:00"))); d.setDate(d.getDate() + 7);
+      coachPlan({ title: `Repeat "${x.workouts?.name || "workout"}"`, date: d.toLocaleDateString("en-CA"), then: async (dates) => {
+        const { error } = await sb.from("workout_sessions").insert(dates.map((dd) => ({ workout_id: x.workout_id, client_id: c.id, scheduled_date: dd })));
+        if (!fail(error)) { toast(`Planned for ${dates.length} more ${dates.length === 1 ? "day" : "days"}. Same workout, no copies.`); coachCalendar(el, c, dates[0].slice(0, 7), dates[0]); } } }); }));
+    $$("[data-mv]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.mv);
+      coachPlan({ title: "Move to", date: x.scheduled_date, then: async ([dd]) => { const { error } = await sb.from("workout_sessions").update({ scheduled_date: dd }).eq("id", x.id);
+        if (!fail(error)) { toast(`Moved to ${fmtDate(dd)}`); coachCalendar(el, c, dd.slice(0, 7), dd); } } }); }));
+    $$("[data-rm]", el).forEach((b) => (b.onclick = async () => { const x = S.find((z) => z.id === b.dataset.rm);
+      if (!confirm(`Take "${x.workouts?.name || "this workout"}" off ${fmtDate(x.scheduled_date)}? The workout itself stays in ${firstName(c)}'s folder.`)) return;
+      const { error } = await sb.from("workout_sessions").delete().eq("id", x.id); if (!fail(error)) { toast("Removed from that day"); coachCalendar(el, c, month, k); } }));
+  };
+  // add a workout to a day: one already in the client's folder (no copy), or one from the General library
+  const addToDay = (k) => {
+    document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="adSheet" role="dialog" aria-label="Add a workout"><div class="picker-box">
+      <div class="row between"><h2 style="margin:0">Add to ${fmtDate(k)}</h2><button type="button" class="small" id="adX">Cancel</button></div>
+      <label for="adW">Repeat</label><select id="adW">${[1, 2, 3, 4, 6, 8, 12].map((n) => `<option value="${n}">${n === 1 ? "Just this day" : `Same day every week for ${n} weeks`}</option>`).join("")}</select>
+      ${W.length ? `<div class="sec"><h2>In ${esc(firstName(c))}'s folder</h2></div>${W.map((w) => `<button type="button" class="list-item sl-item" data-aw="${w.id}"><div class="grow"><b>${esc(w.name)}</b><div class="muted">${w.workout_items?.[0]?.count || 0} exercises</div></div></button>`).join("")}` : ""}
+      ${T.length ? `<div class="sec"><h2>From your General library</h2></div>${T.map((t) => `<button type="button" class="list-item sl-item" data-at="${t.id}"><div class="grow"><b>${esc(t.name)}</b><div class="muted">${(t.items || []).length} exercises${W.some((w) => w.template_id === t.id) ? `, ${esc(firstName(c))} already has it` : ""}</div></div></button>`).join("")}` : ""}
+      <button type="button" class="block secondary" id="adNew" style="margin-top:10px">${ICON.plus} Build a new workout for this day</button></div></div>`);
+    const close = () => $("#adSheet")?.remove(); $("#adX").onclick = close;
+    const datesFor = () => Array.from({ length: +$("#adW").value }, (_, n) => { const d = new Date(k + "T12:00:00"); d.setDate(d.getDate() + 7 * n); return d.toLocaleDateString("en-CA"); });
+    const done = (msg) => { close(); toast(msg); coachCalendar(el, c, k.slice(0, 7), k); };
+    $$("#adSheet [data-aw]").forEach((b) => (b.onclick = async () => { const dates = datesFor();
+      const { error } = await sb.from("workout_sessions").insert(dates.map((dd) => ({ workout_id: b.dataset.aw, client_id: c.id, scheduled_date: dd })));
+      if (!fail(error)) done(`Planned on ${dates.length} ${dates.length === 1 ? "day" : "days"}`); }));
+    $$("#adSheet [data-at]").forEach((b) => (b.onclick = async () => { const t = T.find((x) => x.id === b.dataset.at); const dates = datesFor();
+      const made = await assignTemplate(t, c.id, null, 1, true, { dates }); if (made.length) done(made[0].reused ? `Added to ${firstName(c)}'s existing "${t.name}"` : `"${t.name}" added to ${firstName(c)}'s folder and planned`); }));
+    $("#adNew").onclick = () => { close(); sessionStorage.setItem("or-new-date", k); go("builder/" + c.id); };
+  };
+  $$("[data-mo]", el).forEach((b) => (b.onclick = () => coachCalendar(el, c, b.dataset.mo)));
+  $$("[data-day]", el).forEach((b) => (b.onclick = () => { $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); b.classList.add("sel"); drawDay(b.dataset.day); }));
+  if (sel) drawDay(sel); else if (missed.length) drawDay(missed[missed.length - 1].scheduled_date);
 }
 
 // A copy of a workout in a client's folder, without a date (the coach schedules it later or the client picks it).
-async function saveClientCopy(t, clientId) { const ws = await assignTemplate({ ...t, id: t.id || null }, clientId, null, 1, false); return ws[0] || null; }
+async function saveClientCopy(t, clientId) { const ws = await assignTemplate({ ...t, id: t.id || null }, clientId, null, 1, false, { reuse: false }); return ws[0] || null; }
 let builderDraft = null;
 function folderOptions(folders, selected = "", clients = []) {
-  return `<option value="" ${selected ? "" : "selected"}>General library</option>
-    ${(folders || []).map((f) => `<option value="${f.id}" ${f.id === selected ? "selected" : ""}>${esc(f.name)}</option>`).join("")}
-    <option value="__new">+ New folder…</option>
+  return `<option value="" selected>General library</option>
     ${(clients || []).length ? `<optgroup label="A client's folder (their own copy)">${clients.map((cl) => `<option value="client:${cl.id}">${esc(cl.id === me.id ? "Me (My training)" : cl.full_name)}</option>`).join("")}</optgroup>` : ""}`;
 }
 
@@ -2726,159 +2943,128 @@ const SORTS = [["name", "Name A–Z"], ["new", "Newest first"], ["edited", "Rece
 const sortBy = (list, k) => [...list].sort(k === "name" ? (a, b) => a.name.localeCompare(b.name) : k === "new" ? (a, b) => (b.created_at || "").localeCompare(a.created_at || "")
   : (a, b) => (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || ""));
 
+// Workouts tab: the General library (master workouts) and one folder per client. Drag a workout onto a client to give
+// it to them on the days you choose. A client gets one copy, which you can tailor; repeating it only adds days.
 async function workoutLibrary(view = "home", arg = null) {
-  const [{ data: tpls }, { data: folders }, { data: clients }, { data: cws }, lib] = await Promise.all([
+  if (view === "folder") return go("workouts"); // old folder links land on the library
+  const [{ data: tpls }, { data: clients }, { data: cws }, { data: ses }, lib] = await Promise.all([
     sb.from("workout_templates").select("*").order("name"),
-    sb.from("workout_folders").select("*").order("name"),
     sb.from("profiles").select("id, full_name, equipment").eq("trainer_id", me.id).order("full_name"),
-    sb.from("workouts").select("id, name, client_id, scheduled_date, completed_at, created_at, updated_at, template_id, workout_items(count)").eq("trainer_id", me.id),
+    sb.from("workouts").select("id, name, client_id, created_at, updated_at, template_id, workout_items(count)").eq("trainer_id", me.id),
+    sb.from("workout_sessions").select("id, workout_id, client_id, scheduled_date, completed_at").eq("trainer_id", me.id).gte("scheduled_date", daysAgoIso(60)),
     myLibrary(),
   ]);
-  const T = tpls || [], F = folders || [], C = clients || [], W = cws || [];
+  const T = tpls || [], C = clients || [], W = cws || [], S = ses || [];
   const exOf = (eid) => lib.find((x) => x.id === eid);
   const cName = (id) => (id === me.id ? "Me (My training)" : C.find((x) => x.id === id)?.full_name || "Client");
-  const fName = (id) => (id ? F.find((f) => f.id === id)?.name || "General library" : "General library");
-  const folder = view === "folder" ? (arg === "general" ? { id: "general", name: "General library" } : arg === "all" ? { id: "all", name: "All workouts" } : F.find((f) => f.id === arg)) : null;
   const client = view === "cfolder" ? C.find((x) => x.id === arg) : null;
-  if ((view === "folder" && !folder) || (view === "cfolder" && !client)) return render(`<button class="back" onclick="location.hash='#/workouts'">Workouts</button><div class="empty">Folder not found.</div>`);
+  if (view === "cfolder" && !client) return render(`<button class="back" onclick="location.hash='#/workouts'">Workouts</button><div class="empty">Folder not found.</div>`);
   const sortKey = localStorage.getItem("or-wsort") || "name";
-  const head = view === "home" ? `<div class="row between"><h1>Workouts</h1><button class="small" id="wNew">${ICON.plus} Create workout</button></div>
-      <p class="muted">Master workouts in folders, plus a folder for every client with the workouts made for them.</p>`
-    : `<button class="back" onclick="location.hash='#/workouts'">All folders</button>
-      <div class="row between"><h1>${esc(client ? (client.id === me.id ? "My training" : client.full_name) : folder.name)}</h1>
-      ${folder && !["general", "all"].includes(folder.id) ? `<div class="row" style="gap:6px"><button class="small secondary" id="fRen">Rename</button><button class="small ghost" id="fDel">Delete</button></div>` : ""}</div>
-      ${client ? `<p class="muted">Every workout made for ${esc(firstName(client))}. Copies from your library can be changed here without touching the master.</p>`
-        : folder.id === "all" ? `<p class="muted">Every master workout and every client's workouts in one list.</p>` : `<p class="muted">Master workouts. Assign or copy them into any client's folder.</p>`}`;
-  const filterSel = view === "home" || folder?.id === "all" ? `<select id="wf2" aria-label="Filter by folder or client"><option value="">All folders</option><option value="f:general">General library</option>
-      ${F.map((f) => `<option value="f:${f.id}">${esc(f.name)}</option>`).join("")}<optgroup label="Clients">${C.map((cl) => `<option value="c:${cl.id}">${esc(cName(cl.id))}</option>`).join("")}</optgroup></select>` : "";
-  render(`${head}
-    <div class="wtools"><input type="search" id="wq" placeholder="Search workouts by name" aria-label="Search workouts">
-      <div class="grid2">${filterSel || "<div></div>"}<select id="ws" aria-label="Sort">${SORTS.map(([k, l]) => `<option value="${k}" ${k === sortKey ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
-    <div id="wDraft"></div><div id="wl"></div>
-    ${view === "home" ? `<div class="card"><h3>How it works</h3><ol class="steps" style="margin:6px 0 0">
-      <li><b>Create a workout</b> and choose where to save it: the General library, one of your folders, or straight into a client's folder.</li>
-      <li><b>Assign or copy</b> a master workout into a client's folder. Their copy is theirs: adjust it without changing the master.</li>
-      <li><b>Folders</b> are only for organising. Deleting a folder never deletes its workouts; they move to the General library.</li></ol></div>` : ""}`);
+  const wkEnd = (() => { const d = new Date(); d.setDate(d.getDate() + 6); return d.toLocaleDateString("en-CA"); })();
+
+  render(view === "home" ? `<div class="row between"><h1>Workouts</h1><button class="small" id="wNew">${ICON.plus} Create workout</button></div>
+      <div class="sec"><h2>Client folders</h2></div>
+      <p class="muted" style="margin:-4px 0 8px">Drag a workout from your General library onto a client, or tap <b>Add to client</b>.</p>
+      <div class="cdrops" id="cdrops">${C.map((cl) => { const n = W.filter((w) => w.client_id === cl.id).length; const due = S.filter((x) => x.client_id === cl.id && !x.completed_at && x.scheduled_date >= today() && x.scheduled_date <= wkEnd).length;
+        const miss = S.filter((x) => x.client_id === cl.id && !x.completed_at && x.scheduled_date < today()).length;
+        return `<a class="cdrop" href="#/cfolder/${cl.id}" data-drop="${cl.id}">${ICON.clients}<b>${esc(cName(cl.id))}</b><span class="muted">${n} ${n === 1 ? "workout" : "workouts"}${due ? `, ${due} this week` : ""}</span>${miss ? `<span class="chip warn">${miss} missed</span>` : ""}</a>`; }).join("")
+        || `<div class="empty">Clients appear here once they join with your invite link.</div>`}</div>
+      <div class="sec"><h2>General library</h2><span class="muted">${T.length}</span></div>
+      <div class="wtools"><input type="search" id="wq" placeholder="Search workouts by name" aria-label="Search workouts">
+        <select id="ws" aria-label="Sort">${SORTS.map(([k, l]) => `<option value="${k}" ${k === sortKey ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div id="wDraft"></div><div id="wl"></div>`
+    : `<button class="back" onclick="location.hash='#/workouts'">Workouts</button>
+      <div class="row between"><h1>${esc(client.id === me.id ? "My training" : client.full_name)}</h1><a class="small secondary btnlike" href="#/client/${client.id}">Calendar</a></div>
+      <p class="muted">Every workout made for ${esc(firstName(client))}. Each is stored once; plan it on as many days as you like.</p>
+      <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap"><button class="small" onclick="location.hash='#/builder/${client.id}'">${ICON.plus} New workout for ${esc(firstName(client))}</button>
+        <button class="small secondary" id="cfAdd">Add from General library</button></div>
+      <div class="wtools"><input type="search" id="wq" placeholder="Search workouts by name" aria-label="Search workouts">
+        <select id="ws" aria-label="Sort">${SORTS.map(([k, l]) => `<option value="${k}" ${k === sortKey ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div id="wl"></div>`);
 
   // unfinished workouts saved on this phone
   const drafts = Object.keys(localStorage).filter((k) => k.startsWith(`or-draft-${me.id}-t-new`)).map((k) => { try { return [k, JSON.parse(localStorage.getItem(k))]; } catch { return null; } }).filter(Boolean);
-  if (drafts.length) $("#wDraft").innerHTML = drafts.map(([k, d]) => `<div class="card nudge draft row between"><div><b>Unfinished: ${esc(d.name || "Untitled workout")}</b><div class="muted">${d.items?.length || 0} exercises, not saved yet</div></div>
+  if (drafts.length && $("#wDraft")) $("#wDraft").innerHTML = drafts.map(([k, d]) => `<div class="card nudge draft row between"><div><b>Unfinished: ${esc(d.name || "Untitled workout")}</b><div class="muted">${d.items?.length || 0} exercises, not saved yet</div></div>
     <div class="row" style="gap:6px"><button class="small" data-dr="${esc(k)}">Continue</button><button class="small ghost" data-drx="${esc(k)}">Discard</button></div></div>`).join("");
   $$("[data-dr]").forEach((b) => (b.onclick = () => go("wb/new")));
   $$("[data-drx]").forEach((b) => (b.onclick = () => { localStorage.removeItem(b.dataset.drx); b.closest(".card").remove(); }));
 
   const used = (tid) => new Set(W.filter((u) => u.template_id === tid).map((u) => u.client_id)).size;
-  const tplCard = (t, showFolder) => {
+  const tplCard = (t) => {
     const first = (t.items || []).map((i) => exOf(i.exercise_id)).filter(Boolean).slice(0, 4);
     const secs = SECTIONS.map((sec) => [sec.key, (t.items || []).filter((i) => sectionOf(i) === sec.key).length]).filter(([, k]) => k).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(", ");
     const n = used(t.id);
-    return `<div class="card wk"><a href="#/wb/${t.id}" class="wk-head" style="color:inherit;text-decoration:none">
+    return `<div class="card wk" data-tpl="${t.id}"><div class="row" style="gap:8px;align-items:flex-start">
+        <button type="button" class="drag-h" data-drag="${t.id}" aria-label="Drag ${esc(t.name)} onto a client">⠿</button>
+        <a href="#/wb/${t.id}" class="wk-head grow" style="color:inherit;text-decoration:none">
         <div class="wk-thumbs">${first.map((x) => moveFor(x) ? `<span class="thumb">${moveSvg(moveFor(x), { animate: false, label: false, props: (x.equipment || []).length > 0 })}</span>` : "").join("")}</div>
-        <b>${esc(t.name)}</b><div class="muted">${showFolder ? `<span class="chip">${esc(fName(t.folder_id))}</span> ` : ""}${(t.items || []).length} exercises (${secs || "empty"}), about ${estMinutes(t.items)} min${n ? `. Given to ${n} ${n === 1 ? "client" : "clients"}` : ""}</div></a>
-      <div class="wk-actions"><button class="small" data-as="${t.id}">Assign</button><button class="small secondary" data-cp="${t.id}">Copy to a client</button>
-        <button class="small secondary" data-mv="${t.id}">Move</button><button class="small secondary" data-dup="${t.id}">Duplicate</button><button class="small ghost" data-dl="${t.id}">Delete</button></div></div>`;
+        <b>${esc(t.name)}</b><div class="muted">${(t.items || []).length} exercises (${secs || "empty"}), about ${estMinutes(t.items)} min${n ? `. ${n} ${n === 1 ? "client has" : "clients have"} it` : ""}</div></a></div>
+      <div class="wk-actions"><button class="small" data-give="${t.id}">Add to client</button><button class="small secondary" data-dup="${t.id}">Duplicate</button><button class="small ghost" data-dl="${t.id}">Delete</button></div></div>`;
   };
-  const cwCard = (w, showClient) => `<div class="card wk"><a href="#/builder/${w.client_id}/${w.id}" class="wk-head" style="color:inherit;text-decoration:none">
-      <b>${esc(w.name)}</b><div class="muted">${showClient ? `<span class="chip">${esc(cName(w.client_id))}</span> ` : ""}${w.workout_items?.[0]?.count || 0} exercises${w.scheduled_date ? `, ${fmtDate(w.scheduled_date)}` : ", no date"}${w.template_id ? `, from "${esc(T.find((t) => t.id === w.template_id)?.name || "a master workout")}"` : ""}
-      ${w.completed_at ? ` <span class="chip good">Done ${fmtDate(w.completed_at)}</span>` : ""}</div></a>
-    <div class="wk-actions"><button class="small secondary" data-cc="${w.id}">Copy to another client</button><button class="small secondary" data-sm="${w.id}">Save to my library</button>
-      <button class="small ghost" data-cd="${w.id}">Delete</button></div></div>`;
+  const cwCard = (w) => { const ds = S.filter((x) => x.workout_id === w.id); const done = ds.filter((x) => x.completed_at).length; const next = ds.filter((x) => !x.completed_at).sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))[0];
+    return `<div class="card wk"><a href="#/builder/${w.client_id}/${w.id}" class="wk-head" style="color:inherit;text-decoration:none">
+      <b>${esc(w.name)}</b><div class="muted">${w.workout_items?.[0]?.count || 0} exercises${next ? `, next ${next.scheduled_date === today() ? "today" : fmtDate(next.scheduled_date)}` : ", no day planned"}${done ? `, done ${done}×` : ""}</div></a>
+    <div class="wk-actions"><button class="small" data-plan="${w.id}">Plan days</button><button class="small secondary" data-cc="${w.id}">Copy to another client</button>
+      <button class="small secondary" data-sm="${w.id}">Save to General library</button><button class="small ghost" data-cd="${w.id}">Delete</button></div></div>`; };
 
   const draw = () => {
-    const q = $("#wq").value.trim().toLowerCase(); const fl = $("#wf2")?.value || ""; const sk = $("#ws").value;
-    const m = (x) => !q || x.name.toLowerCase().includes(q);
-    let html = "";
-    if (view === "home" && !q && !fl) {
-      const count = (fid) => T.filter((t) => (t.folder_id || null) === fid).length;
-      const tile = (href, name, sub, icon = "train") => `<a class="folder" href="${href}">${ICON[icon] || ""}<b>${esc(name)}</b><span class="muted">${sub}</span></a>`;
-      html = `<div class="sec"><h2>Folders</h2><button class="small secondary" id="fNew">${ICON.plus} New folder</button></div>
-        <div class="folders">${tile("#/folder/all", "All workouts", `${T.length + W.length} workouts`)}${tile("#/folder/general", "General library", `${count(null)} master`)}
-        ${F.map((f) => tile(`#/folder/${f.id}`, f.name, `${count(f.id)} master`)).join("")}</div>
-        <div class="sec"><h2>Client folders</h2></div>
-        <div class="folders">${C.map((cl) => { const k = W.filter((w) => w.client_id === cl.id).length; return tile(`#/cfolder/${cl.id}`, cName(cl.id), `${k} ${k === 1 ? "workout" : "workouts"}`, "clients"); }).join("") || `<div class="empty">Clients appear here once they join with your invite link.</div>`}</div>`;
-    } else {
-      // which masters and client workouts are in view
-      let tl = [], wl = [];
-      if (client) wl = W.filter((w) => w.client_id === client.id);
-      else if (folder && folder.id === "general") tl = T.filter((t) => !t.folder_id);
-      else if (folder && folder.id !== "all") tl = T.filter((t) => t.folder_id === folder.id);
-      else { tl = T; wl = W; }
-      if (fl.startsWith("f:")) { const fid = fl.slice(2); tl = T.filter((t) => (fid === "general" ? !t.folder_id : t.folder_id === fid)); wl = []; }
-      if (fl.startsWith("c:")) { tl = []; wl = W.filter((w) => w.client_id === fl.slice(2)); }
-      tl = sortBy(tl.filter(m), sk); wl = sortBy(wl.filter(m), sk);
-      const wide = !folder || folder.id === "all" || fl;
-      html = `${client ? `<div class="row" style="gap:8px;margin-bottom:10px"><button class="small" onclick="location.hash='#/builder/${client.id}'">${ICON.plus} New workout for ${esc(firstName(client))}</button>
-          <button class="small secondary" id="cfAdd">Add from my library</button></div>`
-        : folder && folder.id !== "all" ? `<button class="small" id="fCreate" style="margin-bottom:10px">${ICON.plus} Create workout in this folder</button>` : ""}
-        ${tl.length ? `${wl.length ? `<div class="sec"><h2>Master workouts</h2></div>` : ""}${tl.map((t) => tplCard(t, wide)).join("")}` : ""}
-        ${wl.length ? `${tl.length ? `<div class="sec"><h2>Client workouts</h2></div>` : ""}${wl.map((w) => cwCard(w, !client)).join("")}` : ""}
-        ${!tl.length && !wl.length ? `<div class="card empty">${q ? "No workouts match." : client ? `No workouts for ${esc(firstName(client))} yet.` : "This folder is empty. Create a workout here, or move one in."}</div>` : ""}`;
-    }
-    $("#wl").innerHTML = html; startMoves($("#wl"));
-    bindCards();
+    const q = $("#wq").value.trim().toLowerCase(); const sk = $("#ws").value; const m = (x) => !q || x.name.toLowerCase().includes(q);
+    if (client) { const wl = sortBy(W.filter((w) => w.client_id === client.id).filter(m), sk);
+      $("#wl").innerHTML = wl.map(cwCard).join("") || `<div class="card empty">${q ? "No workouts match." : `No workouts for ${esc(firstName(client))} yet.`}</div>`; }
+    else { const tl = sortBy(T.filter(m), sk);
+      $("#wl").innerHTML = tl.map(tplCard).join("") || `<div class="card empty">${q ? "No workouts match." : "Your General library is empty. Tap Create workout to build your first one."}</div>`; }
+    startMoves($("#wl")); bindCards();
   };
-
   const reload = () => workoutLibrary(view, arg);
-  const copyTo = (src, title) => sheetPick(title, C.map((cl) => ({ value: cl.id, label: cName(cl.id) })), async (cid) => {
-    const w2 = await saveClientCopy(src, cid); if (w2) { toast(`Copied into ${cName(cid)}'s folder. Adjust it there; the original stays as it is.`); reload(); }
-  }, "Their copy has no date yet. Open it in their folder to set one or make changes.");
+  // give a library workout to a client on chosen days (reusing their copy if they already have it)
+  const give = (t, cid) => coachPlan({ title: `"${t.name}" for ${firstName(C.find((x) => x.id === cid) || {})}`, then: async (dates) => {
+    const made = await assignTemplate(t, cid, null, 1, true, { dates });
+    if (made.length) { toast(made[0].reused ? `Added ${dates.length} ${dates.length === 1 ? "day" : "days"} to ${cName(cid)}'s existing copy` : `In ${cName(cid)}'s folder, planned for ${dates.length} ${dates.length === 1 ? "day" : "days"}`); reload(); } } });
+  const pickClient = (title, then) => sheetPick(title, C.map((cl) => ({ value: cl.id, label: cName(cl.id), sub: W.some((w) => w.client_id === cl.id && w.template_id === then.tid) ? "Already has it: adds days" : "" })), then);
   const loadItems = async (wid) => { const { data } = await sb.from("workout_items").select("*").eq("workout_id", wid).order("position"); return data || []; };
   function bindCards() {
-    $("#fNew")?.addEventListener("click", async () => {
-      const name = (prompt("Folder name, e.g. Glute programmes, Beginners, Sarah") || "").trim().slice(0, 60); if (!name) return;
-      const { error } = await sb.from("workout_folders").insert({ trainer_id: me.id, name }); if (!fail(error)) { toast(`Folder "${name}" created`); reload(); }
-    });
-    $("#fCreate")?.addEventListener("click", () => { if (folder && folder.id !== "general") sessionStorage.setItem("or-new-folder", folder.id); go("wb/new"); });
-    $("#cfAdd")?.addEventListener("click", () => sheetPick(`Add to ${firstName(client)}'s folder`, sortBy(T, "name").map((t) => ({ value: t.id, label: t.name, sub: fName(t.folder_id) })), async (tid) => {
-      const t = T.find((x) => x.id === tid); const w2 = await saveClientCopy(t, client.id); if (w2) { toast(`Added "${t.name}". It's ${firstName(client)}'s own copy.`); reload(); }
-    }));
-    $$("[data-as]").forEach((b) => (b.onclick = () => go("assign/" + b.dataset.as)));
-    $$("[data-cp]").forEach((b) => (b.onclick = () => { const t = T.find((x) => x.id === b.dataset.cp); copyTo(t, `Copy "${t.name}" to…`); }));
-    $$("[data-mv]").forEach((b) => (b.onclick = () => {
-      const t = T.find((x) => x.id === b.dataset.mv);
-      sheetPick(`Move "${t.name}" to…`, [{ value: "", label: "General library" }, ...F.map((f) => ({ value: f.id, label: f.name }))].filter((o) => o.value !== (t.folder_id || "")), async (fid) => {
-        const { error } = await sb.from("workout_templates").update({ folder_id: fid || null }).eq("id", t.id); if (!fail(error)) { toast(`Moved to ${fName(fid || null)}`); reload(); }
-      });
-    }));
-    $$("[data-dup]").forEach((b) => (b.onclick = async () => {
-      const t = T.find((x) => x.id === b.dataset.dup);
-      const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: `${t.name} (copy)`.slice(0, 120), notes: t.notes, items: t.items, folder_id: t.folder_id || null });
-      if (!fail(error)) { toast(`Duplicated "${t.name}"`); reload(); }
-    }));
-    $$("[data-dl]").forEach((b) => (b.onclick = async () => {
-      const t = T.find((x) => x.id === b.dataset.dl);
-      if (!confirm(`Delete the master workout "${t.name}"? Copies already in clients' folders stay.`)) return;
-      const { error } = await sb.from("workout_templates").delete().eq("id", t.id); if (!fail(error)) { toast("Deleted"); reload(); }
-    }));
-    $$("[data-cc]").forEach((b) => (b.onclick = async () => {
-      const w = W.find((x) => x.id === b.dataset.cc); const items = await loadItems(w.id);
-      copyTo({ name: w.name, notes: null, items, id: w.template_id }, `Copy "${w.name}" to…`);
-    }));
-    $$("[data-sm]").forEach((b) => (b.onclick = async () => {
-      const w = W.find((x) => x.id === b.dataset.sm); const items = await loadItems(w.id);
-      sheetPick(`Save "${w.name}" as a master in…`, [{ value: "", label: "General library" }, ...F.map((f) => ({ value: f.id, label: f.name }))], async (fid) => {
-        const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: w.name, items: items.map(stripItem), folder_id: fid || null });
-        if (!fail(error)) { toast(`Saved to ${fName(fid || null)}. ${cName(w.client_id)}'s copy is unchanged.`); reload(); }
-      });
-    }));
-    $$("[data-cd]").forEach((b) => (b.onclick = async () => {
-      const w = W.find((x) => x.id === b.dataset.cd);
-      if (!confirm(`Delete "${w.name}" from ${cName(w.client_id)}'s folder, with any sets they logged in it? Your master workouts are not affected.`)) return;
-      const { error } = await sb.from("workouts").delete().eq("id", w.id); if (!fail(error)) { toast("Deleted"); reload(); }
-    }));
+    $$("[data-give]").forEach((b) => (b.onclick = () => { const t = T.find((x) => x.id === b.dataset.give); const f = (cid) => give(t, cid); f.tid = t.id; pickClient(`Add "${t.name}" to…`, f); }));
+    $$("[data-dup]").forEach((b) => (b.onclick = async () => { const t = T.find((x) => x.id === b.dataset.dup);
+      const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: `${t.name} (copy)`.slice(0, 120), notes: t.notes, items: t.items }); if (!fail(error)) { toast(`Duplicated "${t.name}"`); reload(); } }));
+    $$("[data-dl]").forEach((b) => (b.onclick = async () => { const t = T.find((x) => x.id === b.dataset.dl);
+      if (!confirm(`Delete "${t.name}" from your General library? Clients who already have it keep their copy.`)) return;
+      const { error } = await sb.from("workout_templates").delete().eq("id", t.id); if (!fail(error)) { toast("Deleted"); reload(); } }));
+    $$("[data-plan]").forEach((b) => (b.onclick = () => { const w = W.find((x) => x.id === b.dataset.plan);
+      coachPlan({ title: `Plan "${w.name}"`, then: async (dates) => { const { error } = await sb.from("workout_sessions").insert(dates.map((d) => ({ workout_id: w.id, client_id: w.client_id, scheduled_date: d })));
+        if (!fail(error)) { toast(`Planned for ${dates.length} ${dates.length === 1 ? "day" : "days"}. Same workout, no copies.`); reload(); } } }); }));
+    $$("[data-cc]").forEach((b) => (b.onclick = async () => { const w = W.find((x) => x.id === b.dataset.cc); const items = await loadItems(w.id);
+      sheetPick(`Copy "${w.name}" to…`, C.filter((cl) => cl.id !== w.client_id).map((cl) => ({ value: cl.id, label: cName(cl.id) })), async (cid) => {
+        const w2 = await saveClientCopy({ name: w.name, notes: null, items, id: w.template_id }, cid); if (w2) { toast(`Copied into ${cName(cid)}'s folder`); reload(); } }); }));
+    $$("[data-sm]").forEach((b) => (b.onclick = async () => { const w = W.find((x) => x.id === b.dataset.sm); const items = await loadItems(w.id);
+      const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: w.name, items: items.map(stripItem) });
+      if (!fail(error)) toast(`Saved to your General library. ${cName(w.client_id)}'s copy is unchanged.`); }));
+    $$("[data-cd]").forEach((b) => (b.onclick = async () => { const w = W.find((x) => x.id === b.dataset.cd);
+      if (!confirm(`Delete "${w.name}" from ${cName(w.client_id)}'s folder, with all its planned days and logged sets? Your General library is not affected.`)) return;
+      const { error } = await sb.from("workouts").delete().eq("id", w.id); if (!fail(error)) { toast("Deleted"); reload(); } }));
   }
+  // drag a library workout (by its handle) onto a client folder: works with a mouse and with a finger
+  let drag = null;
+  const zoneAt = (x, y) => document.elementFromPoint(x, y)?.closest("[data-drop]");
+  document.getElementById("wl").addEventListener("pointerdown", (e) => {
+    const h = e.target.closest("[data-drag]"); if (!h || view !== "home") return; e.preventDefault();
+    const card = h.closest(".wk"); const r = card.getBoundingClientRect();
+    const ghost = card.cloneNode(true); ghost.classList.add("drag-ghost"); ghost.style.width = r.width + "px"; ghost.style.left = r.left + "px"; ghost.style.top = r.top + "px"; document.body.appendChild(ghost);
+    drag = { id: h.dataset.drag, ghost, dx: e.clientX - r.left, dy: e.clientY - r.top, zone: null }; card.classList.add("dragging"); document.body.classList.add("is-dragging");
+    $("#cdrops")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+  const move = (e) => { if (!drag) return; drag.ghost.style.left = e.clientX - drag.dx + "px"; drag.ghost.style.top = e.clientY - drag.dy + "px";
+    const z = zoneAt(e.clientX, e.clientY); if (z !== drag.zone) { drag.zone?.classList.remove("over"); z?.classList.add("over"); drag.zone = z; } };
+  const end = (e) => { if (!drag) return; const z = zoneAt(e.clientX, e.clientY); drag.ghost.remove(); drag.zone?.classList.remove("over");
+    $$(".wk.dragging").forEach((x) => x.classList.remove("dragging")); document.body.classList.remove("is-dragging");
+    const t = T.find((x) => x.id === drag.id); drag = null; if (z && t) give(t, z.dataset.drop); };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", end, { once: false }); window.addEventListener("pointercancel", end);
+  const unbind = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end); window.removeEventListener("hashchange", unbind); };
+  window.addEventListener("hashchange", unbind);
+
   $("#wNew")?.addEventListener("click", () => go("wb/new"));
-  $("#fRen")?.addEventListener("click", async () => {
-    const name = (prompt("New folder name", folder.name) || "").trim().slice(0, 60); if (!name || name === folder.name) return;
-    const { error } = await sb.from("workout_folders").update({ name }).eq("id", folder.id); if (!fail(error)) { toast("Folder renamed. Its workouts are unchanged."); reload(); }
-  });
-  $("#fDel")?.addEventListener("click", async () => {
-    const k = T.filter((t) => t.folder_id === folder.id).length;
-    if (!confirm(`Delete the folder "${folder.name}"?${k ? ` Its ${k} ${k === 1 ? "workout moves" : "workouts move"} to the General library. No workouts are deleted.` : ""}`)) return;
-    if (k) { const { error } = await sb.from("workout_templates").update({ folder_id: null }).eq("folder_id", folder.id); if (fail(error)) return; }
-    const { error } = await sb.from("workout_folders").delete().eq("id", folder.id); if (!fail(error)) { toast("Folder deleted. Its workouts are in the General library."); go("workouts"); }
-  });
-  $("#wq").oninput = draw; $("#ws").onchange = () => { localStorage.setItem("or-wsort", $("#ws").value); draw(); }; $("#wf2")?.addEventListener("change", draw);
+  $("#cfAdd")?.addEventListener("click", () => sheetPick(`Add to ${firstName(client)}'s folder`, sortBy(T, "name").map((t) => ({ value: t.id, label: t.name, sub: W.some((w) => w.client_id === client.id && w.template_id === t.id) ? "Already in their folder: adds days" : "" })),
+    (tid) => give(T.find((x) => x.id === tid), client.id)));
+  $("#wq").oninput = draw; $("#ws").onchange = () => { localStorage.setItem("or-wsort", $("#ws").value); draw(); };
   draw();
 }
 

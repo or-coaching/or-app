@@ -34,7 +34,7 @@ function seed() {
       { id: PENDING, full_name: "Sipho Dlamini", email: "sipho@demo", role: "client", trainer_id: null, equipment: [], tracks: ["exercise"],
         plan: "free", popia_consent_at: at(-1), created_at: at(-1), referral_code: "SIPHO001", referred_by: CLIENT },
     ],
-    exercises: [], workouts: [], workout_items: [], set_logs: [], activities: [], body_metrics: [],
+    exercises: [], workouts: [], workout_items: [], set_logs: [], workout_sessions: [], activities: [], body_metrics: [],
     food_logs: [], custom_foods: [], messages: [], challenge_completions: [], checkins: [], progress_photos: [],
     health_screens: [], coach_notes: [], workout_templates: [], water_logs: [], item_notes: [], workout_folders: [], exercise_groups: [], exercise_group_members: [], message_reactions: [],
   };
@@ -86,6 +86,10 @@ function seed() {
   [[squat, 4, 10, 14, 60], [rdl, 3, 10, 14, 75], [lunge, 3, 12, null, 45], [bridge, 3, 15, null, 45], [plank, 3, null, null, 30]].forEach(([e, s, r, kg, rest], i) =>
     db.workout_items.push({ id: uid(), workout_id: today.id, exercise_id: e.id, position: i, section: i === 3 ? "Warm-up" : i === 4 ? "Cool-down" : "Main set", target_sets: s, target_reps: r, target_weight_kg: kg, target_seconds: r ? null : 40, rest_seconds: rest, notes: i === 1 ? "Slow on the way down" : null }));
   db.workouts.push({ id: uid(), trainer_id: TRAINER, client_id: CLIENT, name: "Upper body B", scheduled_date: day(2), notes: null, completed_at: null, created_at: at(-1) });
+  // every dated workout is a day (session); "Full body" was also planned 4 days ago and missed
+  db.workouts.forEach((w) => { if (w.scheduled_date) db.workout_sessions.push({ id: uid(), workout_id: w.id, client_id: w.client_id, trainer_id: w.trainer_id, scheduled_date: w.scheduled_date, completed_at: w.completed_at, created_at: w.created_at }); });
+  db.set_logs.forEach((l) => { const it = db.workout_items.find((i) => i.id === l.workout_item_id); l.session_id = db.workout_sessions.find((x) => x.workout_id === it?.workout_id)?.id || null; });
+  const fb = db.workouts.find((w) => w.name === "Full body"); if (fb) db.workout_sessions.push({ id: uid(), workout_id: fb.id, client_id: CLIENT, trainer_id: TRAINER, scheduled_date: day(-4), completed_at: null, created_at: at(-6) });
 
   // Activities, including two roulette spins (one more earns a badge)
   [[-26, "Walk", 35, 3.2], [-22, "Class", 45], [-19, "Walk", 30, 2.8], [-15, "Run", 28, 4.1], [-11, "Hike", 95, 7.5], [-8, "Walk", 40, 3.6],
@@ -142,8 +146,16 @@ const DEFAULTS = {
 };
 
 // Attach related rows the way Supabase's nested selects do.
+function syncWorkouts() {
+  db.workouts.forEach((w) => { const ds = db.workout_sessions.filter((x) => x.workout_id === w.id); if (!ds.length) return;
+    const open = ds.filter((x) => !x.completed_at).sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date));
+    const done = ds.filter((x) => x.completed_at).sort((a, b) => b.completed_at.localeCompare(a.completed_at))[0];
+    w.scheduled_date = open[0]?.scheduled_date || ds.map((x) => x.scheduled_date).sort().pop(); w.completed_at = open.length ? null : done?.completed_at || null;
+    w.duration_seconds = done?.duration_seconds ?? null; w.difficulty = done?.difficulty ?? null; w.client_feedback = done?.client_feedback ?? null; });
+}
 function expand(table, row, sel) {
   const r = { ...row };
+  if (table === "workout_sessions" && sel.includes("workouts(")) { const w = db.workouts.find((x) => x.id === row.workout_id); r.workouts = w ? { name: w.name, notes: w.notes } : null; }
   if (table === "workouts" && sel.includes("workout_items")) {
     const items = db.workout_items.filter((i) => i.workout_id === row.id);
     r.workout_items = sel.includes("workout_items(count)") ? [{ count: items.length }]
@@ -172,6 +184,7 @@ class Query {
   neq(c, v) { this.f.push((r) => r[c] !== v); return this; }
   is(c, v) { this.f.push((r) => (r[c] ?? null) === v); return this; }
   not(c, _op, v) { this.f.push((r) => (r[c] ?? null) !== v); return this; }
+  lte(c, v) { this.f.push((r) => r[c] != null && r[c] <= v); return this; }
   gte(c, v) { this.f.push((r) => r[c] != null && String(r[c]) >= String(v)); return this; }
   in(c, arr) { this.f.push((r) => arr.includes(r[c])); return this; }
   order(c, o = {}) { this.ord = [c, o.ascending !== false, o.nullsFirst]; return this; }
@@ -191,6 +204,9 @@ class Query {
           throw { message: "Already done today" };
         const full = { id: uid(), ...(DEFAULTS[this.t]?.() || {}), ...row }; T.push(full); return full;
       });
+      if (this.t === "workouts") out.forEach((w) => { if (w.client_id && w.scheduled_date && !db.workout_sessions.some((x) => x.workout_id === w.id))
+        db.workout_sessions.push({ id: uid(), workout_id: w.id, client_id: w.client_id, trainer_id: w.trainer_id, scheduled_date: w.scheduled_date, completed_at: null, created_at: new Date().toISOString() }); });
+      if (this.t === "workout_sessions") out.forEach((x) => { const w = db.workouts.find((z) => z.id === x.workout_id); if (w) { x.client_id = w.client_id; x.trainer_id = w.trainer_id; } });
     } else if (this.op === "update") {
       out = T.filter(match); out.forEach((r) => Object.assign(r, this.vals, ["workouts", "workout_templates"].includes(this.t) ? { updated_at: new Date().toISOString() } : {}));
     } else if (this.op === "delete") {
@@ -209,6 +225,7 @@ class Query {
       if (this.head) return { data: null, count: out.length, error: null };
       out = out.map((r) => expand(this.t, r, this.sel));
     }
+    if (this.t === "workout_sessions" && this.op !== "select") syncWorkouts();
     out = JSON.parse(JSON.stringify(out));
     if (this.one) return out[0] ? { data: out[0], error: null } : { data: null, error: { message: "Not found" } };
     return { data: out, error: null, count: out.length };
