@@ -605,7 +605,7 @@ async function clientHome() {
     sb.from("workout_sessions").select("*, workouts(name, notes)").eq("client_id", me.id).is("completed_at", null).order("scheduled_date").limit(3),
     me.photos_opt_in ? sb.from("progress_photos").select("id").eq("client_id", me.id).gte("taken_on", weekStart()) : Promise.resolve({ data: [] }),
   ]);
-  const [food, water] = await Promise.all([tracksNut() ? foodSummary() : null, waterToday()]);
+  const [food, water, habits] = await Promise.all([tracksNut() ? foodSummary() : null, waterToday(), loadHabits(me.id, 7)]);
   const next = wos?.[0] ? { ...wos[0], name: wos[0].workouts?.name || "Workout", notes: wos[0].workouts?.notes } : null;
   const first = me.full_name?.split(" ")[0] || "";
   const { stats, activeDays } = eng; const st = stats.streak;
@@ -657,6 +657,7 @@ async function clientHome() {
     <div class="card"><p class="muted" style="margin:0 0 6px">Today's challenge</p>
       <div class="challenge"><span class="q">${esc(challenge)}</span>
       ${chDone ? `<button class="small done" disabled>Done</button>` : `<button class="small" id="chDone">Done it</button>`}</div></div>
+    ${habitsCard(habits)}
     ${waterCard(water)}
     ${food ? foodCard(food) : ""}
     ${(() => { const needW = !ws.some((m) => m.metric_date >= weekStart()); const needP = me.photos_opt_in && !(phWeek || []).length;
@@ -680,7 +681,7 @@ async function clientHome() {
     </div>
     <div class="card tip"><p class="muted" style="margin:0 0 4px">Coach's tip</p><p style="margin:0">${esc(tip)}</p></div>`);
   bindCheckin(clientHome);
-  bindWater(water, clientHome);
+  bindWater(water, clientHome); bindHabits(habits);
   celebrateRewards(rewards);
   $("#chDone")?.addEventListener("click", async () => {
     const { error } = await sb.from("challenge_completions").insert({ client_id: me.id, challenge_date: today(), challenge });
@@ -1466,6 +1467,59 @@ function waterAdvice(x) {
   if (x.minutes) return "You trained today, so your goal includes extra water. Sip through the afternoon.";
   return pickForDate(WATER_TIPS, today());
 }
+// ---------------------------------------------------------------- habits (coach sets them, client ticks daily)
+const HABIT_IDEAS = ["Drink 2 L water", "8 000 steps", "7 hours' sleep", "Protein with every meal", "Stretch for 10 minutes", "No sugary drinks", "Vegetables twice a day", "Walk after dinner"];
+const last7 = () => Array.from({ length: 7 }, (_, k) => daysAgoIso(6 - k));
+async function loadHabits(clientId, days = 14) {
+  const [{ data: hs }, { data: logs }] = await Promise.all([
+    sb.from("habits").select("*").eq("client_id", clientId).eq("active", true).order("created_at"),
+    sb.from("habit_logs").select("habit_id, log_date").eq("client_id", clientId).gte("log_date", daysAgoIso(days - 1)),
+  ]);
+  const done = new Set((logs || []).map((l) => `${l.habit_id}|${l.log_date}`));
+  const H = hs || [];
+  const pct = (n = days) => { const ds = Array.from({ length: n }, (_, k) => daysAgoIso(k)); let due = 0, hit = 0;
+    H.forEach((h) => ds.forEach((d) => { if (d >= h.created_at.slice(0, 10)) { due++; if (done.has(`${h.id}|${d}`)) hit++; } })); return due ? Math.round((hit / due) * 100) : null; };
+  return { habits: H, done, pct };
+}
+const dotsHtml = (h, done) => `<span class="hdots" aria-hidden="true">${last7().map((d) => `<i class="${done.has(`${h.id}|${d}`) ? "on" : ""} ${d === today() ? "td" : ""}"></i>`).join("")}</span>`;
+function habitsCard(x) {
+  if (!x?.habits.length) return "";
+  const left = x.habits.filter((h) => !x.done.has(`${h.id}|${today()}`)).length;
+  return `<div class="card" id="habits"><div class="row between"><h3 style="margin:0">Today's habits</h3><span class="muted">${left ? `${left} to go` : "All done"}</span></div>
+    <p class="muted" style="margin:2px 0 8px">Set by your coach. Tap to tick off.</p>
+    ${x.habits.map((h) => { const on = x.done.has(`${h.id}|${today()}`);
+      return `<button type="button" class="habit ${on ? "on" : ""}" data-h="${h.id}" aria-pressed="${on}"><span class="hbox">${on ? ICON.check : ""}</span><span class="grow">${esc(h.name)}</span>${dotsHtml(h, x.done)}</button>`; }).join("")}</div>`;
+}
+function bindHabits(x) {
+  $$("#habits [data-h]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.h, key = `${id}|${today()}`, on = x.done.has(key);
+    if (on) x.done.delete(key); else x.done.add(key);
+    const card = $("#habits"); card.outerHTML = habitsCard(x); bindHabits(x); // update in place, no jump
+    const { error } = on ? await sb.from("habit_logs").delete().eq("habit_id", id).eq("log_date", today())
+      : await sb.from("habit_logs").insert({ habit_id: id, client_id: me.id, log_date: today() });
+    if (error) { if (on) x.done.add(key); else x.done.delete(key); $("#habits").outerHTML = habitsCard(x); bindHabits(x); fail(error); return; }
+    if (!on && x.habits.every((h) => x.done.has(`${h.id}|${today()}`))) toast("All habits done today. Nice work.");
+  }));
+}
+// Coach: a client's habits, with the last 7 days and how often they've hit them in 2 weeks.
+async function coachHabits(el, c) {
+  const x = await loadHabits(c.id, 14);
+  el.innerHTML = `<div class="row between"><h3 style="margin:0">Habits</h3>${x.habits.length ? `<span class="muted">${x.pct(14) ?? 0}% in 2 weeks</span>` : ""}</div>
+    <p class="muted" style="margin:2px 0 8px">Daily habits ${esc(firstName(c))} ticks off on their Today screen.</p>
+    ${x.habits.map((h) => { const n = Array.from({ length: 14 }, (_, k) => daysAgoIso(k)).filter((d) => x.done.has(`${h.id}|${d}`)).length;
+      return `<div class="list-item"><div class="grow"><b>${esc(h.name)}</b><div class="muted">${n} of the last 14 days</div></div>${dotsHtml(h, x.done)}<button type="button" class="small ghost" data-hx="${h.id}" aria-label="Stop habit ${esc(h.name)}">Stop</button></div>`; }).join("")
+      || `<p class="muted">No habits yet.</p>`}
+    <form id="hF" class="row" style="gap:6px;margin-top:8px"><input id="hN" maxlength="60" placeholder="New habit, e.g. 8 000 steps" aria-label="New habit" class="grow"><button class="small">Add</button></form>
+    <div class="chips" style="margin-top:8px">${HABIT_IDEAS.filter((i) => !x.habits.some((h) => h.name === i)).slice(0, 6).map((i) => `<a href="#" data-hi="${esc(i)}">${esc(i)}</a>`).join("")}</div>`;
+  const add = async (name) => { name = name.trim().slice(0, 60); if (!name) return;
+    const { error } = await sb.from("habits").insert({ trainer_id: me.id, client_id: c.id, name }); if (!fail(error)) { toast(`Habit added for ${firstName(c)}`); coachHabits(el, c); } };
+  $("#hF", el).onsubmit = (e) => { e.preventDefault(); add($("#hN", el).value); };
+  $$("[data-hi]", el).forEach((a) => (a.onclick = (e) => { e.preventDefault(); add(a.dataset.hi); }));
+  $$("[data-hx]", el).forEach((b) => (b.onclick = async () => { const h = x.habits.find((y) => y.id === b.dataset.hx);
+    if (!confirm(`Stop "${h.name}"? ${firstName(c)} won't see it any more. Past ticks are kept.`)) return;
+    const { error } = await sb.from("habits").update({ active: false }).eq("id", h.id); if (!fail(error)) { toast("Habit stopped"); coachHabits(el, c); } }));
+}
+
 function waterCard(x) {
   const pct = Math.min(100, Math.round((x.ml / x.goal) * 100));
   const glasses = Math.floor(x.ml / GLASS_ML), need = Math.min(20, Math.ceil(x.goal / GLASS_ML));
@@ -1947,6 +2001,11 @@ async function coachData() {
     sb.from("body_metrics").select("client_id, metric_date, weight_kg").gte("metric_date", daysAgoIso(42)).order("metric_date"),
     sb.from("water_logs").select("client_id, log_date, ml").gte("log_date", daysAgoIso(6)),
   ]);
+  const [{ data: sess }, { data: hab }, { data: hlogs }] = await Promise.all([
+    sb.from("workout_sessions").select("client_id, scheduled_date, completed_at").gte("scheduled_date", since).lte("scheduled_date", today()),
+    sb.from("habits").select("id, client_id, created_at").eq("active", true),
+    sb.from("habit_logs").select("habit_id, client_id, log_date").gte("log_date", daysAgoIso(13)),
+  ]);
   const pending = (people || []).filter((p) => !p.trainer_id), mine = (people || []).filter((p) => p.trainer_id === me.id);
   const rows = mine.map((c) => {
     const own = (arr) => (arr || []).filter((r) => r.client_id === c.id);
@@ -1957,7 +2016,13 @@ async function coachData() {
     const last7 = ck.slice(-7);
     const avg = (k) => (last7.length ? +(last7.reduce((sum, x) => sum + x[k], 0) / last7.length).toFixed(1) : null);
     const w0 = M[0], w1 = M[M.length - 1];
+    // compliance: planned workouts that were due in the last 4 weeks (today counts once it's done) vs done
+    const due = own(sess).filter((x) => x.completed_at || x.scheduled_date < today()), doneN = due.filter((x) => x.completed_at).length;
+    const HB = own(hab), HL = new Set(own(hlogs).map((l) => `${l.habit_id}|${l.log_date}`)); let hDue = 0, hHit = 0;
+    HB.forEach((h) => Array.from({ length: 14 }, (_, k) => daysAgoIso(k)).forEach((d) => { if (d >= h.created_at.slice(0, 10) && d < today()) { hDue++; if (HL.has(`${h.id}|${d}`)) hHit++; } }));
     return {
+      comp: due.length ? { done: doneN, due: due.length, pct: Math.round((doneN / due.length) * 100) } : null,
+      habitPct: hDue ? Math.round((hHit / hDue) * 100) : null,
       c, seen, quiet: seen ? daysBetween(seen) : null,
       s7: [...sessionDays].filter((d) => d >= daysAgoIso(6)).length, s28: sessionDays.size,
       done7: W.filter((w) => w.completed_at && w.completed_at.slice(0, 10) >= daysAgoIso(6)).length,
@@ -2074,7 +2139,7 @@ async function trainerDash() {
     <div class="grid2 dash-stats">
       <a class="card" href="#/clients"><span class="stat">${mine.length}</span><span class="stat-label">Clients</span></a>
       <div class="card"><span class="stat">${active7}</span><span class="stat-label">Active this week</span></div>
-      <div class="card"><span class="stat">${sessions7}</span><span class="stat-label">Active days logged this week</span></div>
+      <a class="card" href="#/clients"><span class="stat">${(() => { const d = rows.reduce((a, r) => a + (r.comp?.due || 0), 0), k = rows.reduce((a, r) => a + (r.comp?.done || 0), 0); return d ? Math.round((k / d) * 100) + "%" : "–"; })()}</span><span class="stat-label">Planned workouts done (4 weeks)</span></a>
       <a class="card" href="#/clients"><span class="stat">${pending.length}</span><span class="stat-label">New sign-ups</span></a></div>
     <div class="sec"><h2>Needs you</h2><span class="muted">${byClient.length ? `${byClient.length} ${byClient.length === 1 ? "client" : "clients"}` : ""}</span></div>
     <div class="card">${pending.length ? `<a class="list-item att sev2" href="#/clients"><span class="avatar">${pending.length}</span><div class="grow"><b>New sign-ups waiting</b><div class="muted">Accept them so they can start</div></div></a>` : ""}
@@ -2090,6 +2155,12 @@ async function trainerDash() {
   bindBroadcast(mine);
 }
 
+// "82% done": planned workouts completed in the last 4 weeks. Green 80%+, orange 50–79%, red below.
+function compChip(r) {
+  if (!r.comp) return `<span class="chip" title="No workouts were due in the last 4 weeks">No plan due</span>`;
+  const k = r.comp.pct >= 80 ? "good" : r.comp.pct >= 50 ? "amber" : "bad";
+  return `<span class="chip comp ${k}" title="${r.comp.done} of ${r.comp.due} planned workouts done in the last 4 weeks${r.habitPct != null ? `, habits ${r.habitPct}%` : ""}">${r.comp.pct}% done</span>`;
+}
 async function trainerClients() {
   const { people, pending, rows } = await coachData();
   const nameOf = (id) => people.find((p) => p.id === id)?.full_name || "a client";
@@ -2097,7 +2168,7 @@ async function trainerClients() {
     r.screen?.flags && !r.screen.cleared_at ? `<span class="chip warn">Health review</span>` : !r.screen ? `<span class="chip">No health check</span>` : "",
     r.c.plan !== "free" ? `<span class="chip ${r.passLeft != null && r.passLeft < 0 ? "warn" : "good"}">${r.c.plan === "pt" ? "PT" : "Library"}${r.passLeft != null && r.passLeft >= 0 && r.passLeft <= 7 ? `, ${r.passLeft}d left` : r.passLeft != null && r.passLeft < 0 ? ", expired" : ""}</span>` : "",
   ].join("");
-  const FILTERS = [["all", "All"], ["att", "Needs you"], ["quiet", "Quiet 5+ days"], ["pt", "PT"], ["library", "Library"], ["free", "Workouts only"]];
+  const FILTERS = [["all", "All"], ["att", "Needs you"], ["low", "Below 50% done"], ["quiet", "Quiet 5+ days"], ["pt", "PT"], ["library", "Library"], ["free", "Workouts only"]];
   render(`<h1>Clients</h1>
     ${pending.length ? `<div class="card"><h3>New sign-ups (${pending.length})</h3>${pending.map((p) => `<div class="list-item">${avatar(p)}
       <div class="grow"><b>${esc(p.full_name)}</b><div class="muted">${esc(p.email)}, joined ${fmtDate(p.created_at)}${p.referred_by ? `, invited by ${esc(nameOf(p.referred_by))}` : ""}${p.popia_consent_at ? "" : ", no consent recorded"}</div></div>
@@ -2109,10 +2180,10 @@ async function trainerClients() {
   let f = "all";
   const draw = () => {
     const q = $("#cq").value.toLowerCase();
-    const list = rows.filter((r) => r.c.full_name.toLowerCase().includes(q) && (f === "all" || (f === "att" ? attention(r).some(([sv]) => sv >= 2) : f === "quiet" ? r.quiet == null || r.quiet >= 5 : r.c.plan === f)));
+    const list = rows.filter((r) => r.c.full_name.toLowerCase().includes(q) && (f === "all" || (f === "att" ? attention(r).some(([sv]) => sv >= 2) : f === "low" ? r.comp && r.comp.pct < 50 : f === "quiet" ? r.quiet == null || r.quiet >= 5 : r.c.plan === f)));
     $("#cl").innerHTML = list.map((r) => `<a class="list-item" href="#/client/${r.c.id}">${avatar(r.c)}
       <div class="grow"><b>${esc(r.c.full_name)}</b> ${tags(r)}<div class="muted">${esc(r.c.goal || "No goal set")}</div></div>
-      <span class="muted" style="text-align:right">${r.quiet == null ? "Not active yet" : r.quiet === 0 ? "Active today" : `Active ${r.quiet}d ago`}<br>${r.s7} days this week</span></a>`).join("")
+      <span class="muted" style="text-align:right">${compChip(r)}<br>${r.quiet == null ? "Not active yet" : r.quiet === 0 ? "Active today" : `Active ${r.quiet}d ago`}</span></a>`).join("")
       || `<div class="empty">${rows.length ? "No clients match." : "No clients yet. Share your link below. New sign-ups appear here for you to accept."}</div>`;
     hydrateAvatars($("#cl"));
   };
@@ -2181,6 +2252,7 @@ async function trainerClient(id) {
       <div style="margin-top:10px">${(c.equipment || []).map((e) => `<span class="chip">${esc(e)}</span>`).join("") || `<span class="muted">Bodyweight only / not set</span>`}</div>
       ${c.weights_note ? `<p style="margin:10px 0 0"><span class="muted">Weights:</span> ${esc(c.weights_note)}</p>` : ""}</div>
     <div class="card" id="ccal"><div class="empty">Loading calendar…</div></div>
+    <div class="card" id="chab"></div>
     <form class="card" id="acc"><h3>Access & payment</h3><div class="grid2">
       <div><label>Plan</label><select name="plan">${[["free", "Workouts only"], ["library", "Library subscriber"], ["pt", "PT client"]].map(([k, l]) => `<option value="${k}" ${c.plan === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div><label>Paid until</label><input name="until" type="date" value="${c.access_until || ""}"></div></div>
@@ -2214,7 +2286,7 @@ async function trainerClient(id) {
     const { error } = await sb.from("health_screens").update({ cleared_at: new Date().toISOString() }).eq("client_id", c.id);
     if (!fail(error)) { await sb.from("messages").insert({ client_id: c.id, sender_id: me.id, body: "I've reviewed your health check. You're cleared to train. Let's go!" }); toast("Marked as cleared"); trainerClient(id); }
   });
-  coachCalendar($("#ccal"), c);
+  coachCalendar($("#ccal"), c); coachHabits($("#chab"), c);
   $("#ia")?.addEventListener("submit", async (e) => {
     e.preventDefault(); const t = tpls.find((x) => x.id === $("#iaT").value); if (!t) return;
     const made = await assignTemplate(t, c.id, $("#iaD").value || today());

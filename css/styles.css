@@ -764,3 +764,18 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .ccd .mk { width: 17px; height: 17px; font-size: .72rem; margin-top: 0; }
 .ccd .mk svg { width: 11px; height: 11px; }
 .ccd.planned .mk { width: 9px; height: 9px; margin-bottom: 4px; }
+
+/* habits, compliance (v24) */
+.habit { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: #1E2420; border: 1px solid var(--line, #2c342e); border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; color: inherit; font: inherit; min-height: 48px; cursor: pointer; }
+.habit .hbox { flex: none; width: 24px; height: 24px; border-radius: 7px; border: 2px solid #5a6b5c; display: inline-flex; align-items: center; justify-content: center; }
+.habit .hbox svg { width: 15px; height: 15px; }
+.habit.on { border-color: rgba(93,187,110,.5); background: rgba(93,187,110,.08); }
+.habit.on .hbox { background: #5DBB6E; border-color: #5DBB6E; color: #10150F; }
+.habit.on .grow { text-decoration: line-through; text-decoration-color: rgba(236,231,221,.35); }
+.hdots { display: inline-flex; gap: 3px; flex: none; }
+.hdots i { width: 7px; height: 7px; border-radius: 50%; background: #3a443d; }
+.hdots i.on { background: #5DBB6E; } .hdots i.td { outline: 1px solid #9CB59A; outline-offset: 1px; }
+.chip.comp.good { background: rgba(93,187,110,.18); color: #8FD69C; border-color: rgba(93,187,110,.4); }
+.chip.comp.amber { background: rgba(232,161,59,.16); color: #F0BC6B; border-color: rgba(232,161,59,.4); }
+.chip.comp.bad { background: rgba(224,96,80,.16); color: #F09A8E; border-color: rgba(224,96,80,.4); }
+.habit { justify-content: flex-start; } .habit .grow { flex: 1; text-align: left; }

@@ -910,3 +910,38 @@ begin
 end $$;
 drop trigger if exists first_session on public.workouts;
 create trigger first_session after insert on public.workouts for each row execute function public.first_session();
+
+-- =====================================================================
+-- HABITS: the coach sets daily habits per client; the client ticks them off
+-- =====================================================================
+create table if not exists public.habits (
+  id          uuid primary key default gen_random_uuid(),
+  trainer_id  uuid references public.profiles(id) on delete set null,
+  client_id   uuid not null references public.profiles(id) on delete cascade,
+  name        text not null check (length(btrim(name)) between 1 and 60),
+  active      boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+create index if not exists habits_client on public.habits (client_id) where active;
+alter table public.habits enable row level security;
+drop policy if exists "coach manages habits" on public.habits;
+create policy "coach manages habits" on public.habits for all using (public.coaches(client_id)) with check (public.coaches(client_id));
+drop policy if exists "client reads own habits" on public.habits;
+create policy "client reads own habits" on public.habits for select using (client_id = auth.uid());
+
+create table if not exists public.habit_logs (
+  habit_id    uuid not null references public.habits(id) on delete cascade,
+  client_id   uuid not null references public.profiles(id) on delete cascade,
+  log_date    date not null,
+  created_at  timestamptz not null default now(),
+  primary key (habit_id, log_date)
+);
+create index if not exists habit_logs_client_date on public.habit_logs (client_id, log_date);
+alter table public.habit_logs enable row level security;
+drop policy if exists "client ticks own habits" on public.habit_logs;
+create policy "client ticks own habits" on public.habit_logs for all
+  using (client_id = auth.uid())
+  with check (client_id = auth.uid() and log_date between current_date - 7 and current_date + 1
+    and exists (select 1 from public.habits h where h.id = habit_id and h.client_id = auth.uid()));
+drop policy if exists "coach reads habit ticks" on public.habit_logs;
+create policy "coach reads habit ticks" on public.habit_logs for select using (public.coaches(client_id));

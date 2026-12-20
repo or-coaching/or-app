@@ -34,7 +34,7 @@ function seed() {
       { id: PENDING, full_name: "Sipho Dlamini", email: "sipho@demo", role: "client", trainer_id: null, equipment: [], tracks: ["exercise"],
         plan: "free", popia_consent_at: at(-1), created_at: at(-1), referral_code: "SIPHO001", referred_by: CLIENT },
     ],
-    exercises: [], workouts: [], workout_items: [], set_logs: [], workout_sessions: [], activities: [], body_metrics: [],
+    exercises: [], workouts: [], workout_items: [], set_logs: [], workout_sessions: [], habits: [], habit_logs: [], activities: [], body_metrics: [],
     food_logs: [], custom_foods: [], messages: [], challenge_completions: [], checkins: [], progress_photos: [],
     health_screens: [], coach_notes: [], workout_templates: [], water_logs: [], item_notes: [], workout_folders: [], exercise_groups: [], exercise_group_members: [], message_reactions: [],
   };
@@ -89,6 +89,9 @@ function seed() {
   // every dated workout is a day (session); "Full body" was also planned 4 days ago and missed
   db.workouts.forEach((w) => { if (w.scheduled_date) db.workout_sessions.push({ id: uid(), workout_id: w.id, client_id: w.client_id, trainer_id: w.trainer_id, scheduled_date: w.scheduled_date, completed_at: w.completed_at, created_at: w.created_at }); });
   db.set_logs.forEach((l) => { const it = db.workout_items.find((i) => i.id === l.workout_item_id); l.session_id = db.workout_sessions.find((x) => x.workout_id === it?.workout_id)?.id || null; });
+  // two habits for the main demo client, ticked on most recent days
+  [["Drink 2 L water", [1, 2, 3, 5, 6]], ["8 000 steps", [1, 3, 4]]].forEach(([name, offs]) => { const h = { id: uid(), trainer_id: TRAINER, client_id: CLIENT, name, active: true, created_at: at(-10) };
+    db.habits.push(h); offs.forEach((o) => db.habit_logs.push({ habit_id: h.id, client_id: CLIENT, log_date: day(-o), created_at: at(-o) })); });
   const fb = db.workouts.find((w) => w.name === "Full body"); if (fb) db.workout_sessions.push({ id: uid(), workout_id: fb.id, client_id: CLIENT, trainer_id: TRAINER, scheduled_date: day(-4), completed_at: null, created_at: at(-6) });
 
   // Activities, including two roulette spins (one more earns a badge)
@@ -143,6 +146,8 @@ const DEFAULTS = {
   exercises: () => ({ created_at: new Date().toISOString(), cues: [], equipment: [] }),
   workout_templates: () => ({ created_at: new Date().toISOString(), updated_at: new Date().toISOString(), items: [], folder_id: null }),
   workout_folders: () => ({ created_at: new Date().toISOString() }),
+  habits: () => ({ created_at: new Date().toISOString(), active: true }),
+  habit_logs: () => ({ created_at: new Date().toISOString() }),
 };
 
 // Attach related rows the way Supabase's nested selects do.
