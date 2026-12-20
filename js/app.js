@@ -206,6 +206,15 @@ function heroHtml({ photo, tag, title, sub, actions = "" }) {
 // Five weeks, Monday first, ending this week. Days with any training light up.
 // Two weeks back, this week and three weeks ahead. Green = active day, with a tick when a planned workout was done;
 // orange dot = a workout planned by your coach; ! = planned and missed. Tap a planned day to open it.
+// The client's calendar card (home and Train): active days this month, planned, done and missed workouts.
+function calendarCard(activeDays, sessions, link = true) {
+  const monthStart = today().slice(0, 8) + "01", goal = 20; const n = new Set(activeDays.filter((d) => d >= monthStart)).size;
+  return `<div class="sec"><h2>Your calendar</h2>${link ? `<a href="#/workouts">All workouts</a>` : ""}</div>
+    <div class="card cal-card"><div class="row between" style="align-items:baseline;margin-bottom:6px"><span><b class="stat" style="font-size:1.4rem">${n}</b> <span class="muted">of ${goal} active days this month</span></span>
+      ${me?.training_days?.length ? `<span class="muted" style="font-size:.82rem">Usual days: ${daysText(me.training_days)}</span>` : ""}</div>
+      <div class="progress" style="margin-bottom:14px"><div style="width:${Math.min(100, (n / goal) * 100)}%"></div></div>
+      ${monthGrid(activeDays, sessions)}</div>`;
+}
 function monthGrid(dates, sessions = []) {
   const set = new Set(dates); const now = new Date(); const t = today();
   const start = new Date(weekStart(now) + "T12:00:00"); start.setDate(start.getDate() - 14);
@@ -634,7 +643,7 @@ async function clientHome() {
     sb.from("workout_sessions").select("id, scheduled_date, completed_at, workouts(name)").eq("client_id", me.id).gte("scheduled_date", daysAgoIso(21)).lte("scheduled_date", (() => { const d = new Date(); d.setDate(d.getDate() + 27); return d.toLocaleDateString("en-CA"); })()),
     me.photos_opt_in ? sb.from("progress_photos").select("id").eq("client_id", me.id).gte("taken_on", weekStart()) : Promise.resolve({ data: [] }),
   ]);
-  const [food, water, habits] = await Promise.all([tracksNut() ? foodSummary() : null, waterToday(), loadHabits(me.id, 7)]);
+  const [food, habits] = await Promise.all([tracksNut() ? foodSummary() : null, loadHabits(me.id, 7)]);
   const next = wos?.[0] ? { ...wos[0], name: wos[0].workouts?.name || "Workout", notes: wos[0].workouts?.notes } : null;
   const first = me.full_name?.split(" ")[0] || "";
   const { stats, activeDays } = eng; const st = stats.streak;
@@ -683,22 +692,16 @@ async function clientHome() {
     ${clearanceBanner()}
     ${rewardCard}
     ${checkinCard(eng.checkins.find((c) => c.checkin_date === today() && c.energy != null))}
+    ${tracksEx() ? calendarCard(activeDays, calSess || []) : ""}
     <div class="card"><p class="muted" style="margin:0 0 6px">Today's challenge</p>
       <div class="challenge"><span class="q">${esc(challenge)}</span>
       ${chDone ? `<button class="small done" disabled>Done</button>` : `<button class="small" id="chDone">Done it</button>`}</div></div>
     ${habitsCard(habits)}
-    ${waterCard(water)}
     ${food ? foodCard(food) : ""}
     ${(() => { const needW = !ws.some((m) => m.metric_date >= weekStart()); const needP = me.photos_opt_in && !(phWeek || []).length;
       return needW || needP ? `<div class="card weekly"><h3>Weekly progress</h3>
         <p class="muted" style="margin:0 0 10px">${needW ? (ws.length ? `Last weigh-in ${fmtDate(ws[ws.length - 1].metric_date)}. ` : "No weigh-ins yet. ") : ""}Log this week's so you and your coach can see the trend.</p>
         <div class="row" style="gap:8px">${needW ? `<button class="small" onclick="location.hash='#/log/weigh'">${ICON.scale} Weigh-in</button>` : ""}${needP ? `<button class="small secondary" onclick="location.hash='#/photos'">Progress photo</button>` : ""}</div></div>` : ""; })()}
-    <div class="sec"><h2>Your calendar</h2><a href="#/workouts">All workouts</a></div>
-    <div class="card">
-      <div style="margin-bottom:8px"><b class="stat" style="font-size:1.5rem">${activeThisMonth}</b> <span class="muted">of ${goal} active days this month</span></div>
-      <div class="progress" style="margin-bottom:16px"><div style="width:${Math.min(100, (activeThisMonth / goal) * 100)}%"></div></div>
-      ${monthGrid(activeDays, calSess || [])}
-    </div>
     <div class="sec"><h2>Badges</h2><a href="#/badges">${eng.earned.length} of ${BADGES.length}</a></div>
     <a class="card badge-strip" href="#/badges" style="text-decoration:none;color:inherit">
       ${strip.map((b) => medal(b, eng.earned.includes(b), 56)).join("")}
@@ -710,7 +713,7 @@ async function clientHome() {
     </div>
     <div class="card tip"><p class="muted" style="margin:0 0 4px">Coach's tip</p><p style="margin:0">${esc(tip)}</p></div>`);
   bindCheckin(clientHome);
-  bindWater(water, clientHome); bindHabits(habits); unfinishedWorkouts();
+  bindHabits(habits); unfinishedWorkouts();
   celebrateRewards(rewards);
   $("#chDone")?.addEventListener("click", async () => {
     const { error } = await sb.from("challenge_completions").insert({ client_id: me.id, challenge_date: today(), challenge });
@@ -952,9 +955,10 @@ function activityForm(el, after) {
 }
 
 async function clientWorkouts() {
-  const [{ data: ss }, { data: ws }] = await Promise.all([
-    sb.from("workout_sessions").select("id, workout_id, scheduled_date, completed_at, duration_seconds").eq("client_id", me.id).order("scheduled_date"),
+  const [{ data: ss }, { data: ws }, eng] = await Promise.all([
+    sb.from("workout_sessions").select("id, workout_id, scheduled_date, completed_at, duration_seconds, workouts(name)").eq("client_id", me.id).order("scheduled_date"),
     sb.from("workouts").select("id, name, created_at, template_id, workout_items(count)").eq("client_id", me.id).order("created_at", { ascending: false }),
+    loadEngagement(),
   ]);
   const S = ss || [], t = today();
   // one row per workout. Older copies of the same workout (same General library workout, or "(week 2)" style names) count as one.
@@ -980,7 +984,9 @@ async function clientWorkouts() {
     : r.next.scheduled_date === t ? `<span class="wst now">Today</span>` : `<span class="wst">${esc(fmtDate(r.next.scheduled_date))}</span>`;
   const href = (r) => `#/workout/${r.next?.id || r.last?.id || r.w.id}`;
   render(`<h1>Workouts</h1>
-    <p class="muted" style="margin:-6px 0 12px">${toDo ? `<b>${toDo} to do this week</b>` : "Nothing due this week"}, ${totalDone} done in total. Tap a workout to open it, or the dots for options.</p>
+    <p class="muted" style="margin:-6px 0 4px">${toDo ? `<b>${toDo} to do this week</b>` : "Nothing due this week"}, ${totalDone} done in total.</p>
+    ${calendarCard(eng.activeDays, S, false)}
+    <div class="sec"><h2>Your workouts</h2><span class="muted">Tap to open, dots for options</span></div>
     <div class="card wlist">${rows.map((r, i) => `<div class="wrow ${r.next && r.next.scheduled_date < t ? "is-late" : ""}">
         <a class="grow" href="${href(r)}"><b>${esc(r.w.name)}</b>
           <div class="muted">${status(r)}${r.n ? ` · ${r.n} exercises` : ""}${r.done.length ? ` · done ${r.done.length}×, last ${esc(fmtDate(r.last.completed_at))}` : ""}</div></a>
@@ -1773,7 +1779,7 @@ async function foodSetup() {
 async function foodView(date) {
   if (date === "setup" || !foodBudget()) return foodSetup();
   date = date || today();
-  const [f, { data: custom }] = await Promise.all([foodSummary(date), sb.from("custom_foods").select("*").eq("client_id", me.id).order("name")]);
+  const [f, { data: custom }, water] = await Promise.all([foodSummary(date), sb.from("custom_foods").select("*").eq("client_id", me.id).order("name"), date === today() ? waterToday() : null]);
   const shift = (n) => { const d = new Date(date); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
   const meals = ["Breakfast", "Lunch", "Dinner", "Snack"];
   const all = [...(custom || []).map((c) => ({ name: c.name, serving: c.serving || "1 serving", points: Number(c.points), kcal: c.kcal == null ? Number(c.points) * 50 : Number(c.kcal), mine: true })), ...FOODS];
@@ -1782,6 +1788,7 @@ async function foodView(date) {
       <h2 style="margin:0">${date === today() ? "Today" : fmtDate(date)}</h2>
       <button class="small secondary" ${date >= today() ? "disabled" : ""} onclick="location.hash='#/food/${shift(1)}'" aria-label="Next day">›</button></div>
     <div style="margin-top:12px">${foodCard(f)}</div>
+    ${water ? waterCard(water) : ""}
     ${meals.map((m) => { const rs = f.dayRows.filter((r) => r.meal === m); return `<div class="card"><div class="row between"><h3>${m}</h3><span class="muted">${Math.round(rs.reduce((s, r) => s + foodVal(r), 0))} ${foodUnit()}</span></div>
       ${rs.map((r) => `<div class="list-item" style="cursor:default"><div class="grow">${esc(r.food_name)} <span class="muted">× ${r.servings}</span></div><b>${Math.round(foodVal(r))}</b>
         <button class="small secondary" data-del="${r.id}" aria-label="Remove">${ICON.close}</button></div>`).join("") || `<p class="muted" style="margin:4px 0 0">Nothing yet</p>`}</div>`; }).join("")}
@@ -1804,6 +1811,7 @@ async function foodView(date) {
   let serv = 1;
   const setServ = (v) => { serv = Math.max(0.5, Math.round(v * 2) / 2); $("#sv").textContent = serv; };
   $("#sMinus").onclick = () => setServ(serv - 0.5); $("#sPlus").onclick = () => setServ(serv + 0.5);
+  if (water) bindWater(water, () => foodView(date));
   const drawRes = () => {
     const q = $("#fq").value.toLowerCase();
     const rows = all.filter((x) => x.name.toLowerCase().includes(q)).slice(0, q ? 30 : 12);
