@@ -202,19 +202,28 @@ function heroHtml({ photo, tag, title, sub, actions = "" }) {
     ${actions ? `<div class="actions">${actions}</div>` : ""}</section>`;
 }
 // Five weeks, Monday first, ending this week. Days with any training light up.
-function monthGrid(dates) {
+// Two weeks back, this week and three weeks ahead. Green = active day, with a tick when a planned workout was done;
+// orange dot = a workout planned by your coach; ! = planned and missed. Tap a planned day to open it.
+function monthGrid(dates, sessions = []) {
   const set = new Set(dates); const now = new Date(); const t = today();
-  const start = new Date(weekStart(now)); start.setDate(start.getDate() - 28);
+  const start = new Date(weekStart(now) + "T12:00:00"); start.setDate(start.getDate() - 14);
+  const byDay = {}; sessions.forEach((x) => (byDay[x.scheduled_date] ||= []).push(x));
   let cells = "", n = 0;
-  for (let w = 0; w < 5; w++) {
-    cells += `<span class="wl">W${w + 1}</span>`;
+  for (let w = 0; w < 6; w++) {
+    const ws0 = new Date(start); ws0.setDate(start.getDate() + w * 7);
+    cells += `<span class="wl">${w === 2 ? "Now" : ws0.toLocaleDateString("en-ZA", { day: "numeric", month: "short" })}</span>`;
     for (let d = 0; d < 7; d++) {
-      const day = new Date(start); day.setDate(start.getDate() + w * 7 + d); const iso = day.toISOString().slice(0, 10);
-      const lit = set.has(iso);
-      cells += `<i class="${lit ? "lit" : ""} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${fmtDate(iso)}"></i>`;
+      const day = new Date(start); day.setDate(start.getDate() + w * 7 + d); const iso = day.toLocaleDateString("en-CA");
+      const lit = set.has(iso); const ss = byDay[iso] || [];
+      const st = !ss.length ? "" : ss.every((x) => x.completed_at) ? "wdone" : ss.some((x) => !x.completed_at && iso < t) ? "wmiss" : "wplan";
+      const label = `${fmtDate(iso)}${ss.length ? `: ${ss.map((x) => x.workouts?.name || "Workout").join(", ")}` : ""}`;
+      const inner = st === "wdone" ? ICON.check : st === "wmiss" ? "!" : "";
+      cells += ss.length ? `<a href="#/workout/${(ss.find((x) => !x.completed_at) || ss[0]).id}" class="mc ${lit ? "lit" : ""} ${st} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${esc(label)}" aria-label="${esc(label)}">${inner}</a>`
+        : `<i class="${lit ? "lit" : ""} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${fmtDate(iso)}"></i>`;
     }
   }
-  return `<div class="month"><span></span>${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => `<span class="dl">${d}</span>`).join("")}${cells}</div>`;
+  return `<div class="month"><span></span>${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => `<span class="dl">${d}</span>`).join("")}${cells}</div>
+    <div class="ccal-key" style="margin-top:10px"><span><i class="mk done">${ICON.check}</i> Workout done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span><span><i class="mk act"></i> Active day</span></div>`;
 }
 function passDaysLeft() {
   if (!me?.access_until || me.plan === "free") return null;
@@ -598,11 +607,12 @@ function celebrateRewards(unlocked) {
 }
 
 async function clientHome() {
-  const [eng, { data: milestones }, { data: rewardRows }, { data: wos }, { data: phWeek }] = await Promise.all([
+  const [eng, { data: milestones }, { data: rewardRows }, { data: wos }, { data: calSess }, { data: phWeek }] = await Promise.all([
     loadEngagement(),
     sb.rpc("reward_milestones"),
     sb.from("exercises").select("id, name, reward_streak").not("reward_streak", "is", null).order("reward_streak"),
     sb.from("workout_sessions").select("*, workouts(name, notes)").eq("client_id", me.id).is("completed_at", null).order("scheduled_date").limit(3),
+    sb.from("workout_sessions").select("id, scheduled_date, completed_at, workouts(name)").eq("client_id", me.id).gte("scheduled_date", daysAgoIso(21)).lte("scheduled_date", (() => { const d = new Date(); d.setDate(d.getDate() + 27); return d.toLocaleDateString("en-CA"); })()),
     me.photos_opt_in ? sb.from("progress_photos").select("id").eq("client_id", me.id).gte("taken_on", weekStart()) : Promise.resolve({ data: [] }),
   ]);
   const [food, water, habits] = await Promise.all([tracksNut() ? foodSummary() : null, waterToday(), loadHabits(me.id, 7)]);
@@ -664,11 +674,11 @@ async function clientHome() {
       return needW || needP ? `<div class="card weekly"><h3>Weekly progress</h3>
         <p class="muted" style="margin:0 0 10px">${needW ? (ws.length ? `Last weigh-in ${fmtDate(ws[ws.length - 1].metric_date)}. ` : "No weigh-ins yet. ") : ""}Log this week's so you and your coach can see the trend.</p>
         <div class="row" style="gap:8px">${needW ? `<button class="small" onclick="location.hash='#/log/weigh'">${ICON.scale} Weigh-in</button>` : ""}${needP ? `<button class="small secondary" onclick="location.hash='#/photos'">Progress photo</button>` : ""}</div></div>` : ""; })()}
-    <div class="sec"><h2>Your month</h2><a href="#/progress">See progress</a></div>
+    <div class="sec"><h2>Your calendar</h2><a href="#/workouts">All workouts</a></div>
     <div class="card">
       <div style="margin-bottom:8px"><b class="stat" style="font-size:1.5rem">${activeThisMonth}</b> <span class="muted">of ${goal} active days this month</span></div>
       <div class="progress" style="margin-bottom:16px"><div style="width:${Math.min(100, (activeThisMonth / goal) * 100)}%"></div></div>
-      ${monthGrid(activeDays)}
+      ${monthGrid(activeDays, calSess || [])}
     </div>
     <div class="sec"><h2>Badges</h2><a href="#/badges">${eng.earned.length} of ${BADGES.length}</a></div>
     <a class="card badge-strip" href="#/badges" style="text-decoration:none;color:inherit">
@@ -2915,11 +2925,13 @@ function coachPlan({ title, date = today(), then }) {
     close(); then(dates); };
 }
 // Month calendar of a client's planned days: green tick done, orange planned, orange ! missed (with Follow up).
-async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
-  const first = new Date(month + "-01T12:00:00"); const y = first.getFullYear(), m = first.getMonth();
-  const from = new Date(y, m, 1 - ((first.getDay() + 6) % 7)), to = new Date(from); to.setDate(to.getDate() + 41);
+// Rolling six weeks: two weeks back, this week and three weeks ahead (shift with Earlier / Later).
+async function coachCalendar(el, c, anchor = today(), pick = null) {
+  if (/^\d{4}-\d{2}$/.test(anchor)) anchor += "-15"; // older callers pass a month
   const iso = (d) => d.toLocaleDateString("en-CA");
-  const in14 = (() => { const d = new Date(); d.setDate(d.getDate() + 13); return iso(d); })();
+  const a0 = new Date(anchor + "T12:00:00"); const from = new Date(a0); from.setDate(a0.getDate() - ((a0.getDay() + 6) % 7) - 14);
+  const to = new Date(from); to.setDate(to.getDate() + 41); const month = "";
+  const in14 = (() => { const d = new Date(); d.setDate(d.getDate() + 27); return iso(d); })();
   const [{ data: ss }, { data: ws }, { data: tpls }, { data: up }] = await Promise.all([
     sb.from("workout_sessions").select("*, workouts(name)").eq("client_id", c.id).gte("scheduled_date", iso(from)).lte("scheduled_date", iso(to)).order("scheduled_date"),
     sb.from("workouts").select("id, name, template_id, workout_items(count)").eq("client_id", c.id).order("name"),
@@ -2929,24 +2941,28 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
   const S = ss || [], W = ws || [], T = tpls || [], UP = up || [];
   const byDay = {}; S.forEach((x) => (byDay[x.scheduled_date] ||= []).push(x));
   const state = (list) => !list?.length ? "" : list.every((x) => x.completed_at) ? "done" : list.some((x) => !x.completed_at && x.scheduled_date < today()) ? "missed" : "planned";
-  const sel = pick || (month === today().slice(0, 7) ? today() : null);
+  const sel = pick || (today() >= iso(from) && today() <= iso(to) ? today() : null);
   const days = Array.from({ length: 42 }, (_, k) => { const d = new Date(from); d.setDate(d.getDate() + k); return d; });
-  const monthDone = S.filter((x) => x.completed_at && x.scheduled_date.startsWith(month)).length, monthPlanned = S.filter((x) => x.scheduled_date.startsWith(month)).length;
+  const past = S.filter((x) => x.scheduled_date < today() || x.completed_at), pastDone = past.filter((x) => x.completed_at).length;
+  const ahead = S.filter((x) => !x.completed_at && x.scheduled_date >= today()).length;
   const missed = S.filter((x) => !x.completed_at && x.scheduled_date < today());
-  const prev = new Date(y, m - 1, 1), next = new Date(y, m + 1, 1); const ym = (d) => iso(d).slice(0, 7);
-  el.innerHTML = `<div class="row between"><h3 style="margin:0">${first.toLocaleDateString("en-ZA", { month: "long", year: "numeric" })}</h3>
-      <div class="row" style="gap:4px"><button type="button" class="small ghost" data-mo="${ym(prev)}" aria-label="Previous month">‹</button><button type="button" class="small ghost" data-mo="${today().slice(0, 7)}">Today</button><button type="button" class="small ghost" data-mo="${ym(next)}" aria-label="Next month">›</button></div></div>
-    <p class="muted" style="margin:4px 0 8px">${monthDone} of ${monthPlanned} planned ${monthPlanned === 1 ? "workout" : "workouts"} done this month${missed.length ? `. <b class="warnt">${missed.length} missed</b>` : ""}.</p>
+  const shift = (n) => { const d = new Date(a0); d.setDate(d.getDate() + n); return iso(d); };
+  const short = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-ZA", { day: "numeric", month: "short" });
+  el.innerHTML = `<div class="row between"><h3 style="margin:0">${short(iso(from))} – ${short(iso(to))}</h3>
+      <div class="row" style="gap:4px"><button type="button" class="small ghost" data-mo="${shift(-28)}" aria-label="Earlier weeks">‹</button><button type="button" class="small ghost" data-mo="${today()}">Today</button><button type="button" class="small ghost" data-mo="${shift(28)}" aria-label="Later weeks">›</button></div></div>
+    <p class="muted" style="margin:4px 0 8px">${past.length ? `${pastDone} of ${past.length} done so far` : "Nothing due yet"}, <b>${ahead} planned ahead</b>${missed.length ? `, <b class="warnt">${missed.length} missed</b>` : ""}.</p>
     <div class="ccal"><div class="ccal-h">${["M", "T", "W", "T", "F", "S", "S"].map((d) => `<span>${d}</span>`).join("")}</div>
       <div class="ccal-g">${days.map((d) => { const k = iso(d); const st = state(byDay[k]); const n = byDay[k]?.length || 0;
-        return `<button type="button" class="ccd ${d.getMonth() !== m ? "out" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
-          <span class="n">${d.getDate()}</span>${st === "done" ? `<i class="mk">${ICON.check}</i>` : st === "missed" ? `<i class="mk">!</i>` : st ? `<i class="mk dot"></i>` : ""}</button>`; }).join("")}</div>
+        const nm = byDay[k]?.[0]?.workouts?.name || "";
+        return `<button type="button" class="ccd ${k < today() && !n ? "past" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
+          <span class="n">${d.getDate() === 1 ? d.toLocaleDateString("en-ZA", { month: "short" }) + " " : ""}${d.getDate()}</span>${st === "done" ? `<i class="mk">${ICON.check}</i>` : st === "missed" ? `<i class="mk">!</i>` : st ? `<i class="mk dot"></i>` : ""}
+          ${nm ? `<span class="nm">${esc(nm)}${n > 1 ? ` +${n - 1}` : ""}</span>` : ""}</button>`; }).join("")}</div>
       <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span></div></div>
     <div id="cday"></div>
-    <div class="cup"><b>Coming up (next 2 weeks)</b>${UP.map((x) => `<button type="button" class="list-item cup-item" data-goday="${x.scheduled_date}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
+    <div class="cup"><b>Coming up (next 4 weeks)</b>${UP.map((x) => `<button type="button" class="list-item cup-item" data-goday="${x.scheduled_date}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
         <div class="muted">${x.scheduled_date === today() ? "Today" : new Date(x.scheduled_date + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "short" })}</div></div>
         ${x.completed_at ? `<span class="chip good">${ICON.check} Done</span>` : `<span class="chip amber">Planned</span>`}</button>`).join("")
-      || `<p class="muted" style="margin:4px 0 0">Nothing planned for the next 2 weeks. Tap a day above, then Add workout.</p>`}</div>`;
+      || `<p class="muted" style="margin:4px 0 0">Nothing planned for the next 4 weeks. Tap a day above, then Add workout.</p>`}</div>`;
   const drawDay = (k) => {
     const list = byDay[k] || []; const past = k < today();
     $("#cday", el).innerHTML = `<div class="cday"><div class="row between"><b>${new Date(k + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</b>
@@ -2968,13 +2984,13 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
       const d = new Date(Math.max(Date.now(), new Date(x.scheduled_date + "T12:00:00"))); d.setDate(d.getDate() + 7);
       coachPlan({ title: `Repeat "${x.workouts?.name || "workout"}"`, date: d.toLocaleDateString("en-CA"), then: async (dates) => {
         const { error } = await sb.from("workout_sessions").insert(dates.map((dd) => ({ workout_id: x.workout_id, client_id: c.id, scheduled_date: dd })));
-        if (!fail(error)) { toast(`Planned for ${dates.length} more ${dates.length === 1 ? "day" : "days"}. Same workout, no copies.`); coachCalendar(el, c, dates[0].slice(0, 7), dates[0]); } } }); }));
+        if (!fail(error)) { toast(`Planned for ${dates.length} more ${dates.length === 1 ? "day" : "days"}. Same workout, no copies.`); coachCalendar(el, c, dates[0], dates[0]); } } }); }));
     $$("[data-mv]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.mv);
       coachPlan({ title: "Move to", date: x.scheduled_date, then: async ([dd]) => { const { error } = await sb.from("workout_sessions").update({ scheduled_date: dd }).eq("id", x.id);
-        if (!fail(error)) { toast(`Moved to ${fmtDate(dd)}`); coachCalendar(el, c, dd.slice(0, 7), dd); } } }); }));
+        if (!fail(error)) { toast(`Moved to ${fmtDate(dd)}`); coachCalendar(el, c, dd, dd); } } }); }));
     $$("[data-rm]", el).forEach((b) => (b.onclick = async () => { const x = S.find((z) => z.id === b.dataset.rm);
       if (!confirm(`Take "${x.workouts?.name || "this workout"}" off ${fmtDate(x.scheduled_date)}? The workout itself stays in ${firstName(c)}'s folder.`)) return;
-      const { error } = await sb.from("workout_sessions").delete().eq("id", x.id); if (!fail(error)) { toast("Removed from that day"); coachCalendar(el, c, month, k); } }));
+      const { error } = await sb.from("workout_sessions").delete().eq("id", x.id); if (!fail(error)) { toast("Removed from that day"); coachCalendar(el, c, anchor, k); } }));
   };
   // add a workout to a day: one already in the client's folder (no copy), or one from the General library
   const addToDay = (k) => {
@@ -2986,7 +3002,7 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
       <button type="button" class="block secondary" id="adNew" style="margin-top:10px">${ICON.plus} Build a new workout for this day</button></div></div>`);
     const close = () => $("#adSheet")?.remove(); $("#adX").onclick = close;
     const datesFor = () => Array.from({ length: +$("#adW").value }, (_, n) => { const d = new Date(k + "T12:00:00"); d.setDate(d.getDate() + 7 * n); return d.toLocaleDateString("en-CA"); });
-    const done = (msg) => { close(); toast(msg); coachCalendar(el, c, k.slice(0, 7), k); };
+    const done = (msg) => { close(); toast(msg); coachCalendar(el, c, anchor, k); };
     $$("#adSheet [data-aw]").forEach((b) => (b.onclick = async () => { const dates = datesFor();
       const { error } = await sb.from("workout_sessions").insert(dates.map((dd) => ({ workout_id: b.dataset.aw, client_id: c.id, scheduled_date: dd })));
       if (!fail(error)) done(`Planned on ${dates.length} ${dates.length === 1 ? "day" : "days"}`); }));
@@ -2995,7 +3011,7 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
     $("#adNew").onclick = () => { close(); sessionStorage.setItem("or-new-date", k); go("builder/" + c.id); };
   };
   $$("[data-mo]", el).forEach((b) => (b.onclick = () => coachCalendar(el, c, b.dataset.mo)));
-  $$("[data-goday]", el).forEach((b) => (b.onclick = () => { const d = b.dataset.goday; if (d.slice(0, 7) !== month) return coachCalendar(el, c, d.slice(0, 7), d);
+  $$("[data-goday]", el).forEach((b) => (b.onclick = () => { const d = b.dataset.goday; if (d < iso(from) || d > iso(to)) return coachCalendar(el, c, d, d);
     $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); el.querySelector(`[data-day="${d}"]`)?.classList.add("sel"); drawDay(d); el.querySelector("#cday").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
   $$("[data-day]", el).forEach((b) => (b.onclick = () => { $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); b.classList.add("sel"); drawDay(b.dataset.day); }));
   if (sel) drawDay(sel); else if (missed.length) drawDay(missed[missed.length - 1].scheduled_date);

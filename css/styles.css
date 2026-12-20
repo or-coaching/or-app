@@ -782,3 +782,25 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .cup { margin-top: 12px; border-top: 1px solid var(--line, #2c342e); padding-top: 10px; }
 .cup-item { width: 100%; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line, #2c342e); color: inherit; font: inherit; cursor: pointer; }
 .chip.amber { background: rgba(232,161,59,.16); color: #F0BC6B; border-color: rgba(232,161,59,.4); }
+
+/* client rolling calendar with planned workouts; coach calendar names (v26) */
+.month { grid-template-columns: 40px repeat(7, 1fr); }
+.month .wl { font-size: .66rem; white-space: nowrap; }
+.month a.mc { display: flex; align-items: center; justify-content: center; aspect-ratio: 1; border-radius: 9px; background: var(--surface-2); text-decoration: none; color: inherit; font-weight: 700; font-size: .8rem; position: relative; }
+.month a.mc.lit { background: linear-gradient(145deg, #C8D8C4, var(--primary) 55%, var(--primary-deep)); }
+.month a.mc.wplan { box-shadow: inset 0 0 0 2px #E8A13B; }
+.month a.mc.wplan::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #E8A13B; }
+.month a.mc.wmiss { background: rgba(232,161,59,.22); box-shadow: inset 0 0 0 2px #E8A13B; color: #F0BC6B; }
+.month a.mc.wdone { background: #5DBB6E; color: #10150F; }
+.month a.mc svg { width: 14px; height: 14px; }
+.month .today { outline: 2px solid #ECE7DD; outline-offset: 1px; }
+.month a.mc.future { opacity: 1; }
+.ccal-key .mk.act { background: linear-gradient(145deg, #C8D8C4, var(--primary) 55%, var(--primary-deep)); border-radius: 5px; width: 14px; height: 14px; }
+.ccd { aspect-ratio: auto; min-height: 58px; }
+.ccd.past { opacity: .5; }
+.ccd .nm { display: block; width: 100%; font-size: .56rem; line-height: 1.15; color: #F0D9B0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.ccd.done .nm { color: #A6DDB0; }
+.ccal-h, .ccal-g { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ccd { min-width: 0; overflow: hidden; }
+.cd-act a.btnlike { padding: 6px 12px; border-radius: 999px; border: 1px solid #3a443d; color: var(--text, #ECE7DD); font-size: .85rem; }
+.ccd.planned { background: rgba(232,161,59,.12); border-color: rgba(232,161,59,.45); }
