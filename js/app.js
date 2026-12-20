@@ -155,6 +155,7 @@ function hasLibrary() {
 }
 const I = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
+  more: I('<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>'),
   link: I('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   home: I('<path d="M4 11 12 4l8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/>'),
   train: I('<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>'),
@@ -952,24 +953,60 @@ function activityForm(el, after) {
 
 async function clientWorkouts() {
   const [{ data: ss }, { data: ws }] = await Promise.all([
-    sb.from("workout_sessions").select("*, workouts(name)").eq("client_id", me.id).order("scheduled_date"),
-    sb.from("workouts").select("id, name, created_at, workout_items(count)").eq("client_id", me.id).order("created_at", { ascending: false }),
+    sb.from("workout_sessions").select("id, workout_id, scheduled_date, completed_at, duration_seconds").eq("client_id", me.id).order("scheduled_date"),
+    sb.from("workouts").select("id, name, created_at, template_id, workout_items(count)").eq("client_id", me.id).order("created_at", { ascending: false }),
   ]);
-  const S = ss || [], W = ws || [];
-  const nItems = (wid) => W.find((w) => w.id === wid)?.workout_items?.[0]?.count || 0;
-  const open = S.filter((x) => !x.completed_at), done = S.filter((x) => x.completed_at).sort((a, b) => b.completed_at.localeCompare(a.completed_at));
-  const unplanned = W.filter((w) => !S.some((x) => x.workout_id === w.id && !x.completed_at));
-  const item = (x) => { const late = !x.completed_at && x.scheduled_date < today();
-    return `<a class="list-item" href="#/workout/${x.id}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
-      <div class="muted">${nItems(x.workout_id)} exercises, ${x.completed_at ? `done ${fmtDate(x.completed_at)}` : x.scheduled_date === today() ? "today" : fmtDate(x.scheduled_date)}${late ? " (missed, you can still do it)" : ""}</div></div>
-      ${x.completed_at ? `<span class="chip good">${ICON.check} Done</span>` : `<span class="chip ${late ? "warn" : "on"}">${late ? "Catch up" : "To do"}</span>`}</a>`; };
+  const S = ss || [], t = today();
+  // one row per workout. Older copies of the same workout (same General library workout, or "(week 2)" style names) count as one.
+  const base = (n) => String(n || "").replace(/\s*\((week|wk)\s*\d+\)\s*$/i, "").trim().toLowerCase();
+  const groups = []; (ws || []).forEach((w) => { const k = w.template_id ? "t:" + w.template_id : "n:" + base(w.name);
+    const g = groups.find((x) => x.k === k || (x.names.has(base(w.name)))); if (g) { g.ws.push(w); g.names.add(base(w.name)); } else groups.push({ k, ws: [w], names: new Set([base(w.name)]) }); });
+  const rows = groups.map(({ ws: copies }) => {
+    const ids = copies.map((w) => w.id); const mine = S.filter((x) => ids.includes(x.workout_id));
+    const done = mine.filter((x) => x.completed_at).sort((p, q) => q.completed_at.localeCompare(p.completed_at)); const lastDay = done[0]?.completed_at.slice(0, 10) || "";
+    // a missed day that was made up later isn't shown as missed
+    const open = mine.filter((x) => !x.completed_at && !(x.scheduled_date < t && x.scheduled_date <= lastDay));
+    const next = open.find((x) => x.scheduled_date < t) || open.find((x) => x.scheduled_date >= t) || null;
+    const w = copies.find((c) => c.id === next?.workout_id) || copies[0]; // the copy to open and plan with (newest unless one is planned)
+    return { w: { ...w, name: w.name.replace(/\s*\((week|wk)\s*\d+\)\s*$/i, "") }, n: w.workout_items?.[0]?.count || 0, open, done, next, last: done[0] || null };
+  });
+  const rank = (r) => !r.next ? 3 : r.next.scheduled_date < t ? 0 : r.next.scheduled_date === t ? 1 : 2;
+  rows.sort((p, q) => rank(p) - rank(q) || (p.next && q.next ? p.next.scheduled_date.localeCompare(q.next.scheduled_date) : 0)
+    || (q.last?.completed_at || "").localeCompare(p.last?.completed_at || "") || p.w.name.localeCompare(q.w.name));
+  const wkEnd = (() => { const d = new Date(); d.setDate(d.getDate() + 6); return d.toLocaleDateString("en-CA"); })();
+  const toDo = rows.filter((r) => r.next && r.next.scheduled_date <= wkEnd).length, totalDone = S.filter((x) => x.completed_at).length;
+  const status = (r) => !r.next ? `<span class="wst none">Not planned</span>`
+    : r.next.scheduled_date < t ? `<span class="wst late">Missed ${esc(fmtDate(r.next.scheduled_date))}</span>`
+    : r.next.scheduled_date === t ? `<span class="wst now">Today</span>` : `<span class="wst">${esc(fmtDate(r.next.scheduled_date))}</span>`;
+  const href = (r) => `#/workout/${r.next?.id || r.last?.id || r.w.id}`;
   render(`<h1>Workouts</h1>
-    <div class="card"><h3>Up next</h3>${open.map(item).join("") || `<div class="empty">Nothing planned. Pick a workout below and choose a day.</div>`}</div>
-    ${unplanned.length ? `<div class="card"><h3>Do again or plan</h3><p class="muted" style="margin:0 0 6px">Repeat any workout on a day that suits you. It stays the same workout, and every time is tracked.</p>
-      ${unplanned.map((w) => `<div class="list-item"><div class="grow"><b>${esc(w.name)}</b><div class="muted">${w.workout_items?.[0]?.count || 0} exercises${S.some((x) => x.workout_id === w.id) ? `, done ${S.filter((x) => x.workout_id === w.id && x.completed_at).length}×` : ""}</div></div>
-        <button class="small secondary" data-plan="${w.id}">Plan a day</button></div>`).join("")}</div>` : ""}
-    <div class="card"><h3>Completed</h3>${done.slice(0, 30).map(item).join("") || `<div class="empty">Your finished sessions will show here.</div>`}</div>`);
-  $$("[data-plan]").forEach((b) => (b.onclick = () => planDay(b.dataset.plan, (sid) => go("workout/" + sid))));
+    <p class="muted" style="margin:-6px 0 12px">${toDo ? `<b>${toDo} to do this week</b>` : "Nothing due this week"}, ${totalDone} done in total. Tap a workout to open it, or the dots for options.</p>
+    <div class="card wlist">${rows.map((r, i) => `<div class="wrow ${r.next && r.next.scheduled_date < t ? "is-late" : ""}">
+        <a class="grow" href="${href(r)}"><b>${esc(r.w.name)}</b>
+          <div class="muted">${status(r)}${r.n ? ` · ${r.n} exercises` : ""}${r.done.length ? ` · done ${r.done.length}×, last ${esc(fmtDate(r.last.completed_at))}` : ""}</div></a>
+        <button type="button" class="wmore" data-wo="${i}" aria-label="Options for ${esc(r.w.name)}">${ICON.more}</button></div>`).join("")
+      || `<div class="empty">Your coach hasn't added workouts yet. They'll appear here.</div>`}</div>`);
+  $$("[data-wo]").forEach((b) => (b.onclick = () => workoutOptions(rows[+b.dataset.wo])));
+}
+// Everything for one workout in one place: start, plan, move, and every time it was done.
+function workoutOptions(r) {
+  const t = today();
+  document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="woSheet" role="dialog" aria-label="${esc(r.w.name)}"><div class="picker-box">
+    <div class="row between"><h2 style="margin:0">${esc(r.w.name)}</h2><button type="button" class="small" id="woX">Close</button></div>
+    <p class="muted" style="margin:4px 0 12px">${r.n} exercises${r.open.length ? `, planned: ${r.open.map((x) => x.scheduled_date === t ? "today" : fmtDate(x.scheduled_date)).join(", ")}` : ", not planned"}</p>
+    <button type="button" class="block" id="woGo">${r.next && r.next.scheduled_date <= t ? "Start it now" : "Do it now"}</button>
+    <div class="grid2" style="margin-top:8px"><button type="button" class="secondary" id="woPlan">Plan a day</button>
+      ${r.next ? `<button type="button" class="secondary" id="woMove">Move ${r.next.scheduled_date === t ? "today's" : esc(fmtDate(r.next.scheduled_date))}</button>` : `<button type="button" class="ghost" id="woView">See exercises</button>`}</div>
+    <div class="sec" style="margin-top:14px"><h2>Done</h2><span class="muted">${r.done.length}×</span></div>
+    ${r.done.length ? r.done.slice(0, 20).map((x) => `<a class="list-item" href="#/workout/${x.id}"><div class="grow">${esc(fmtDate(x.completed_at))}</div><span class="muted">${x.duration_seconds ? clock(x.duration_seconds * 1000) : ""}</span><span class="chip good">${ICON.check} Done</span></a>`).join("")
+      : `<p class="muted">Not done yet.</p>`}</div></div>`);
+  const close = () => $("#woSheet")?.remove(); $("#woX").onclick = close;
+  $("#woSheet").addEventListener("click", (e) => { if (e.target.id === "woSheet") close(); });
+  $$("#woSheet a").forEach((a) => a.addEventListener("click", close));
+  $("#woGo").onclick = () => { close(); go(`session/${r.next && r.next.scheduled_date <= t ? r.next.id : r.w.id}`); };
+  $("#woPlan").onclick = () => { close(); planDay(r.w.id, () => clientWorkouts(), { title: `Plan "${r.w.name}"` }); };
+  $("#woMove")?.addEventListener("click", () => { close(); planDay(r.w.id, () => clientWorkouts(), { title: "Move to which day?", sessionId: r.next.id, current: r.next.scheduled_date < t ? t : r.next.scheduled_date }); });
+  $("#woView")?.addEventListener("click", () => { close(); go("workout/" + r.w.id); });
 }
 // Pick a day for a workout (repeat or first time). No copy is made: the day is added to the same workout.
 function planDay(workoutId, then, { title = "Which day?", sessionId = null, current = null } = {}) {
