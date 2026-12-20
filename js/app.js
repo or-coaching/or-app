@@ -2920,12 +2920,13 @@ async function builder({ kind, id, clientId }) {
       const list = items.map((it, i) => [it, i]).filter(([it]) => it.section === sec.key); const plain = list.map(([it]) => it);
       const picking = grp && grp.sec === sec.key;
       return `<section class="build-sec ${picking ? "picking" : ""}"><div class="sec"><h2>${sec.key}</h2><span class="muted">${list.length} ${list.length === 1 ? "exercise" : "exercises"}</span></div>
-        ${list.length >= 2 && !picking ? `<button type="button" class="small secondary grp-b" data-grp="${sec.key}">${ICON.link} Group into a circuit</button>` : ""}
+        ${list.length >= 2 && !picking ? `<button type="button" class="small ghost grp-b" data-grp="${sec.key}">${ICON.link} Group exercises already here into a circuit</button>` : ""}
         ${picking ? `<div class="grp-bar"><span>${grp.sel.size < 2 ? "Tap the exercises to do back to back (2 or more)" : `${grp.sel.size} selected`}</span><div class="row" style="gap:6px"><button type="button" class="small ghost" id="grpX">Cancel</button><button type="button" class="small" id="grpGo" ${grp.sel.size < 2 ? "disabled" : ""}>Group</button></div></div>` : ""}
         <div class="build-list" data-sec="${sec.key}">${list.map(([it, i], n) => { const g = groupInfo(plain, n); const nx = plain[n + 1];
           const link = !nx ? "" : g && n < g.end ? "split" : "join"; const html = itemHtml(it, i, n + 1, g, link);
           return picking ? html.replace('class="card build-item', `data-gsel="${i}" class="card build-item selectable ${grp.sel.has(i) ? "picked" : ""}`) : html; }).join("") || `<p class="muted drop-hint">${sec.hint} Add exercises, or drag one here.</p>`}</div>
-        <button type="button" class="secondary block" data-add="${sec.key}">${ICON.plus} Add to ${sec.key.toLowerCase()}</button></section>`;
+        <div class="add-row"><button type="button" class="secondary" data-add="${sec.key}">${ICON.plus} Add exercise</button>
+          <button type="button" class="secondary circ-add" data-addc="${sec.key}">${ICON.link} Add a circuit</button></div></section>`;
     }).join("");
     startMoves($("#sections")); builderDraft?.();
     $("#sum").textContent = items.length ? `${items.length} ${items.length === 1 ? "exercise" : "exercises"}, about ${estMinutes(items)} minutes` : "No exercises yet. Add some to each section below.";
@@ -2965,6 +2966,18 @@ async function builder({ kind, id, clientId }) {
         suggest: lib.filter((x) => x.id !== cur.id && (x.muscle_group === cur.muscle_group || moveFor(x) === moveFor(cur))).map((x) => x.id),
         onPick: (x) => { const { id: _drop, ...rest } = items[i]; items[i] = { ...rest, exercise_id: x.id }; draw(); toast(`Swapped in ${x.name}`); } });
     }));
+    // a circuit: pick the exercises in order; they're done back to back with a rest after each round
+    $$("[data-addc]").forEach((b) => (b.onclick = () => {
+      const sec = SECTIONS.find((x) => x.key === b.dataset.addc); const key = newGroupKey();
+      openPicker(lib, { title: `Circuit for ${sec.key.toLowerCase()}: pick in order`, owned, suggest: lib.filter((x) => typesOf(x).some((t) => sec.match.includes(t))).map((x) => x.id),
+        onPick: (x) => { items.push({ exercise_id: x.id, section: sec.key, target_sets: 3, target_reps: 10, rest_seconds: 0, group_key: key });
+          const mem = items.filter((y) => y.group_key === key); mem.forEach((y, n) => (y.rest_seconds = n === mem.length - 1 ? 60 : 0));
+          draw(); if (mem.length === 2) toast("Circuit started. Keep adding, then tap Done."); } });
+      $("#pkN") && ($("#pkN").textContent = "Tap each exercise in the order to do them (2 or more), then Done.");
+      $("#pkDone").addEventListener("click", () => { const mem = items.filter((y) => y.group_key === key);
+        if (mem.length === 1) toast("A circuit needs 2 or more exercises. That one was added on its own.");
+        else if (mem.length > 1) { toast("Circuit added. Set rounds, time and rest at the top of it."); setTimeout(() => $(`#sections .g-head [data-g="${key}"]`)?.closest(".build-item")?.scrollIntoView({ block: "start", behavior: "smooth" }), 150); } });
+    }));
     $$("[data-add]").forEach((b) => (b.onclick = () => {
       const sec = SECTIONS.find((x) => x.key === b.dataset.add);
       openPicker(lib, { title: `Add to ${sec.key.toLowerCase()}`, owned, suggest: lib.filter((x) => typesOf(x).some((t) => sec.match.includes(t))).map((x) => x.id),
@@ -2997,7 +3010,7 @@ async function builder({ kind, id, clientId }) {
       <label for="wno">Notes for the whole workout</label><textarea id="wno" name="notes" placeholder="Focus for today, how it should feel">${esc(w?.notes || "")}</textarea>
       ${c ? `<p class="muted" style="margin-top:8px">${esc(who)}'s equipment: ${(c.equipment || []).map(esc).join(", ") || "not set"}${c.weights_note ? `. Weights: ${esc(c.weights_note)}` : ""}</p>` : ""}
       <p class="muted" id="sum" style="margin:8px 0 0"></p></div>
-    <p class="muted" style="margin:4px 0 0">Drag ${ICON.grip.replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} to reorder, including between sections.</p>
+    <p class="muted" style="margin:4px 0 0">Drag ${ICON.grip.replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} to reorder, including between sections. For exercises done back to back with a rest after each round, tap <b>Add a circuit</b> in a section.</p>
     <div id="sections"></div>
     <div class="card build-bar"><button class="block" id="save">${isTpl ? (w ? "Save changes" : "Save to my workouts") : `Save ${esc(who)}'s workout`}</button>
       <div class="grid2" style="margin-top:10px"><button type="button" class="secondary" id="saveNew">${isTpl ? (w ? "Save as a new workout" : "Save and assign") : "Also save to my workouts"}</button>

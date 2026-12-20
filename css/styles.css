@@ -968,3 +968,6 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .ccd .oa-mk { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--act); }
 .topbar .tmark { display: inline-flex; align-items: center; margin-left: 6px; }
 .topbar .tmark .forms.bmark { position: static; width: 44px; height: 37px; }
+.add-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.add-row svg { width: 16px; height: 16px; vertical-align: -3px; }
+.circ-add { border-color: rgba(156,181,154,.6) !important; color: #CFE2CB; }
