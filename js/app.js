@@ -155,6 +155,7 @@ function hasLibrary() {
 }
 const I = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
+  drop: I('<path d="M12 3.5c3 3.6 6 7.2 6 10.5a6 6 0 0 1-12 0c0-3.3 3-6.9 6-10.5z"/>'),
   more: I('<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>'),
   link: I('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   home: I('<path d="M4 11 12 4l8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/>'),
@@ -496,7 +497,7 @@ async function route() {
   }
 
   tabs([["home", "home", "Today"], ...(tracksEx() ? [["workouts", "train", "Train"]] : []), ...(tracksNut() ? [["food", "food", "Food"]] : []),
-    ["library", "library", "Library"], ...(me.role === "trainer" ? [["me", "settings", "Profile"]] : [["chat", "chat", "Coach", badge]])]);
+    ["progress", "progress", "Progress"], ...(me.role === "trainer" ? [["me", "settings", "Profile"]] : [["chat", "chat", "Coach", badge]])]);
   const views = { home: clientHome, food: () => foodView(a), log: () => logView(a), passes: passesView,
     roulette: rouletteView, badges: badgesView, recipe: () => recipeView(a), photos: () => photosView(), water: waterView, workouts: clientWorkouts, workout: () => workoutView(a), session: () => sessionView(a, b), progress: () => progressView(me.id),
     library: clientLibrary, ex: () => clientExercise(a), chat: () => chatView(me.id), me: profileView };
@@ -602,7 +603,7 @@ function checkinCard(done) {
   if (done) return `<div class="card checkin done"><div class="row between"><h3>Today's check-in</h3><button class="small secondary" id="ckEdit">Edit</button></div>
     <div class="ck-summary">${CHECKIN.map((q) => `<div><span class="stat">${done[q.key] ?? "–"}</span><span class="stat-label">${q.label}</span></div>`).join("")}</div>
     ${done.note ? `<p class="muted" style="margin:10px 0 0">${esc(done.note)}</p>` : ""}</div>`;
-  return `<form class="card checkin" id="ckForm"><h3>How are you today?</h3><p class="muted" style="margin:0 0 4px">Optional. Opening the app already counts towards your streak; three taps here help your coach adjust your training.</p>
+  return `<form class="card checkin" id="ckForm"><h3>How are you today?</h3><p class="muted" style="margin:0 0 4px">Three taps help your coach adjust your training. Optional.</p>
     ${CHECKIN.map((q) => `<fieldset class="ck-q"><legend>${q.label}</legend><div class="ck-scale">${[1, 2, 3, 4, 5].map((n) =>
       `<label><input type="radio" name="${q.key}" value="${n}" required><span>${n}</span></label>`).join("")}</div>
       <div class="ck-ends"><span>${q.low}</span><span>${q.high}</span></div></fieldset>`).join("")}
@@ -641,14 +642,17 @@ async function clientHome() {
     loadEngagement(),
     sb.rpc("reward_milestones"),
     sb.from("exercises").select("id, name, reward_streak").not("reward_streak", "is", null).is("archived_at", null).order("reward_streak"),
-    sb.from("workout_sessions").select("*, workouts(name, notes)").eq("client_id", me.id).is("completed_at", null).order("scheduled_date").limit(3),
+    sb.from("workout_sessions").select("*, workouts(name, notes)").eq("client_id", me.id).is("completed_at", null).order("scheduled_date").limit(12),
     sb.from("workout_sessions").select("id, scheduled_date, completed_at, workouts(name)").eq("client_id", me.id).gte("scheduled_date", daysAgoIso(21)).lte("scheduled_date", (() => { const d = new Date(); d.setDate(d.getDate() + 27); return d.toLocaleDateString("en-CA"); })()),
     me.photos_opt_in ? sb.from("progress_photos").select("id").eq("client_id", me.id).gte("taken_on", weekStart()) : Promise.resolve({ data: [] }),
   ]);
-  const [food, habits] = await Promise.all([tracksNut() ? foodSummary() : null, loadHabits(me.id, 7)]);
-  const next = wos?.[0] ? { ...wos[0], name: wos[0].workouts?.name || "Workout", notes: wos[0].workouts?.notes } : null;
+  const [food, habits, water] = await Promise.all([tracksNut() ? foodSummary() : null, loadHabits(me.id, 7), waterToday()]);
+  // a missed day that was made up later (same workout done since) isn't shown as missed
+  const madeUp = (x) => x.scheduled_date < today() && (calSess || []).some((y) => y.completed_at && baseName(y.workouts?.name) === baseName(x.workouts?.name) && y.completed_at.slice(0, 10) >= x.scheduled_date);
+  const open0 = (wos || []).filter((x) => !madeUp(x)); const n0 = open0.find((x) => x.scheduled_date <= today()) || open0[0];
+  const next = n0 ? { ...n0, name: baseName(n0.workouts?.name) || "Workout", notes: n0.workouts?.notes } : null;
   const first = me.full_name?.split(" ")[0] || "";
-  const { stats, activeDays } = eng; const st = stats.streak;
+  const { stats, activeDays } = eng; const st = stats.streak; const set = new Set(activeDays);
   const monthStart = today().slice(0, 8) + "01";
   const activeThisMonth = new Set(activeDays.filter((d) => d >= monthStart)).size;
   const goal = 20;
@@ -683,40 +687,50 @@ async function clientHome() {
           : rouletteOpen ? `<button onclick="location.hash='#/roulette'">${ICON.dice} Spin the roulette</button>` : "" })
     : heroHtml({ photo: CONFIG.PHOTOS.today, tag: "Today", title: `Morning, ${first}`, sub: "Log your meals and movement as you go." });
 
-  render(`<div id="resumeBox"></div>${heroBlock}
-    <nav class="chips" aria-label="Shortcuts">
-      <a href="#/badges" class="streak">${ICON.flame} ${st.current ? `${st.current}-day streak` : "Start a streak today"}</a>
-      <a href="#/progress">${ICON.progress} Progress</a>
-      ${CONFIG.INSTAGRAM_URL ? `<a href="${esc(CONFIG.INSTAGRAM_URL)}" target="_blank" rel="noopener">${ICON.ig} Instagram</a>` : ""}
-    </nav>
+  // ---- Today: a snapshot of each tab, in blocks
+  const t = today(), h = new Date().getHours();
+  const doneToday = (calSess || []).find((x) => x.scheduled_date === t && x.completed_at);
+  const due = next && next.scheduled_date <= t ? next : null;
+  const ws0 = weekStart();
+  const weekStrip = Array.from({ length: 7 }, (_, i) => { const d = new Date(ws0 + "T12:00:00"); d.setDate(d.getDate() + i); const iso = d.toLocaleDateString("en-CA");
+    const ss = (calSess || []).filter((x) => x.scheduled_date === iso); const stt = !ss.length ? "" : ss.every((x) => x.completed_at) ? "wdone" : ss.some((x) => !x.completed_at && iso < t) ? "wmiss" : "wplan";
+    return `<span class="wsd ${stt} ${iso === t ? "today" : ""} ${me.training_days?.includes(i + 1) ? "usual" : ""} ${set.has(iso) ? "act" : ""}" title="${esc(fmtDate(iso))}${ss.length ? ": " + esc(ss.map((x) => x.workouts?.name || "Workout").join(", ")) : ""}"><small>${"MTWTFSS"[i]}</small><i>${stt === "wdone" ? ICON.check : stt === "wmiss" ? "!" : ""}</i></span>`; }).join("");
+  const trainBlock = !tracksEx() ? "" : `<div class="card tblock">
+    <div class="row between"><span class="chip ${due ? (due.scheduled_date < t ? "warn" : "on") : doneToday ? "good" : ""}">${due ? (due.scheduled_date < t ? `Missed ${esc(fmtDate(due.scheduled_date))}` : "Today") : doneToday ? `${ICON.check} Done today` : "Rest day"}</span><a href="#/workouts" class="muted" style="font-size:.85rem">Train ›</a></div>
+    <h2 style="margin:8px 0 2px">${esc(due ? due.name : doneToday ? doneToday.workouts?.name || "Workout" : `Recover well, ${first}`)}</h2>
+    <p class="muted" style="margin:0 0 10px">${due ? esc(due.notes || "Your coach set this one for you.") : next ? `Next: ${esc(next.name)}, ${esc(fmtDate(next.scheduled_date))}` : "Nothing planned. Pick a workout on Train."}</p>
+    ${due ? `<a class="btn block" href="#/session/${due.id}">Start workout</a>` : doneToday ? `<a class="btn block secondary" href="#/workout/${doneToday.id}">See what you did</a>` : ""}
+    <div class="wstrip" aria-label="This week">${weekStrip}</div></div>`;
+  const k = kcalMode();
+  const foodBlock = !tracksNut() || !food ? "" : !food.budget ? qtile("#/food", "food", "Food", "Set up points or calories")
+    : `<a class="card qtile" href="#/food"><span class="qi">${ICON.food}</span><b>${k ? "Calories" : "Points"}</b><span class="big">${Math.max(0, food.left)}</span><span class="muted">of ${food.budget} left${food.left < 0 ? `, ${-food.left} over` : ""}</span>
+      <span class="progress thin"><span style="width:${Math.min(100, Math.round((food.used / food.budget) * 100))}%"></span></span></a>`;
+  const waterBlock = water ? `<div class="card qtile" id="wtile" role="link" tabindex="0"><span class="qi">${ICON.drop || ICON.food}</span><b>Water</b><span class="big" id="wtL">${litres(water.ml)}</span><span class="muted">of ${litres(water.goal)}</span>
+      <button type="button" class="small" id="wtAdd" style="margin-top:6px">+ Glass</button></div>` : "";
+  const streakBlock = `<a class="card sblock" href="#/progress"><div class="row between"><span class="sb-n">${ICON.flame}<b>${st.current}</b><span class="muted">day streak</span></span><span class="muted" style="font-size:.85rem">Progress ›</span></div>
+      <div class="sb-badges">${strip.map((bd) => medal(bd, eng.earned.includes(bd), 44)).join("")}<div class="grow" style="min-width:0">${nextBadge ? `<b>Next badge: ${esc(nextBadge.title)}</b><div class="muted">${esc(nextBadge.desc)}</div>` : "<b>Every badge earned</b>"}</div></div>
+      <p class="muted" style="margin:8px 0 0;font-size:.82rem">Best streak ${st.best} days. ${activeThisMonth} active days this month${nextReward ? `. Bonus video at ${nextReward} days` : ""}.</p></a>`;
+  render(`<div id="resumeBox"></div>
+    <h1 style="margin-bottom:2px">${h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening"}, ${esc(first)}</h1>
+    <p class="muted" style="margin:0 0 12px">${new Date().toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</p>
     ${clearanceBanner()}
+    <div class="daily">${checkinCard(eng.checkins.find((c) => c.checkin_date === today() && c.energy != null))}${habitsCard(habits)}</div>
+    ${trainBlock}
+    <div class="qtiles">${foodBlock}${waterBlock}</div>
+    ${streakBlock}
     <div class="qtiles">
       ${qtile("#/log/weigh", "scale", "Weigh-in", needW ? `<b class="due">Due this week</b>${w ? `<br>Last ${w.weight_kg} kg` : ""}` : w ? `${w.weight_kg} kg, ${esc(fmtDate(ws[ws.length - 1].metric_date))}` : "Log your first", needW ? "is-due" : "")}
       ${qtile("#/passes", "ticket", "Passes", left ? `${left} ${left === 1 ? "day" : "days"} left` : hasPasses ? "Get a pass" : "See options")}
       ${!tracksEx() ? qtile("#/log/activity", "walk", "Activity", "Log a walk, run or class") : ""}
     </div>
-    ${rewardCard}
-    ${checkinCard(eng.checkins.find((c) => c.checkin_date === today() && c.energy != null))}
-    ${tracksEx() ? calendarCard(activeDays, calSess || []) : ""}
-    <div class="card"><p class="muted" style="margin:0 0 6px">Today's challenge</p>
-      <div class="challenge"><span class="q">${esc(challenge)}</span>
-      ${chDone ? `<button class="small done" disabled>Done</button>` : `<button class="small" id="chDone">Done it</button>`}</div></div>
-    ${habitsCard(habits)}
-    ${food ? foodCard(food) : ""}
-    ${(() => { const needP = me.photos_opt_in && !(phWeek || []).length;
-      return needP ? `<div class="card weekly"><h3>Weekly progress photo</h3>
-        <p class="muted" style="margin:0 0 10px">Add this week's photo so you and your coach can see the change.</p>
-        <div class="row" style="gap:8px"><button class="small secondary" onclick="location.hash='#/photos'">Progress photo</button></div></div>` : ""; })()}
-    <div class="sec"><h2>Badges</h2><a href="#/badges">${eng.earned.length} of ${BADGES.length}</a></div>
-    <a class="card badge-strip" href="#/badges" style="text-decoration:none;color:inherit">
-      ${strip.map((b) => medal(b, eng.earned.includes(b), 56)).join("")}
-      <div style="flex:1;min-width:0">${nextBadge ? `<b>Next: ${esc(nextBadge.title)}</b><div class="muted">${esc(nextBadge.desc)}</div>` : `<b>Every badge earned</b>`}</div></a>
-    <div class="grid3">
-      <div class="card"><div class="stat">${weekSets}</div><div class="stat-label">Sets this week</div></div>
-      <div class="card"><div class="stat">${actMins}</div><div class="stat-label">Active minutes</div></div>
-      <div class="card"><div class="stat">${w?.weight_kg ?? "–"}</div><div class="stat-label">kg${wDelta ? ` <span class="vs ${wDelta <= 0 ? "up" : "down"}">${wDelta > 0 ? "+" : ""}${wDelta}</span>` : ""}</div></div>
-    </div>
-    <div class="card tip"><p class="muted" style="margin:0 0 4px">Coach's tip</p><p style="margin:0">${esc(tip)}</p></div>`);
+    <div class="card challenge-card"><div class="grow"><span class="muted" style="font-size:.8rem">Today's challenge</span><div class="q">${esc(challenge)}</div></div>
+      ${chDone ? `<button class="small done" disabled>Done</button>` : `<button class="small" id="chDone">Done it</button>`}</div>
+    ${me.photos_opt_in && !(phWeek || []).length ? `<a class="card list-item" href="#/photos" style="color:inherit;text-decoration:none"><div class="grow"><b>Weekly progress photo</b><div class="muted">Add this week's so you and your coach can see the change</div></div><span class="chip on">Due</span></a>` : ""}
+    ${CONFIG.INSTAGRAM_URL ? `<p style="text-align:center;margin:14px 0 0"><a href="${esc(CONFIG.INSTAGRAM_URL)}" target="_blank" rel="noopener" class="muted ig-link">${ICON.ig} Follow along on Instagram</a></p>` : ""}`);
+  if (water) { const go2 = () => go("food"); $("#wtile").onclick = (e) => { if (!e.target.closest("#wtAdd")) go2(); }; $("#wtile").onkeydown = (e) => { if (e.key === "Enter") go2(); };
+    $("#wtAdd").onclick = async () => { const ml = water.ml + GLASS_ML; $("#wtAdd").disabled = true;
+      const { error } = await sb.from("water_logs").upsert({ client_id: me.id, log_date: today(), ml, updated_at: new Date().toISOString() }, { onConflict: "client_id,log_date" });
+      $("#wtAdd").disabled = false; if (fail(error)) return; if (water.ml < water.goal && ml >= water.goal) toast("Water goal reached. Well done."); else toast("+1 glass"); water.ml = ml; $("#wtL").textContent = litres(ml); }; }
   bindCheckin(clientHome);
   bindHabits(habits); unfinishedWorkouts();
   celebrateRewards(rewards);
@@ -959,25 +973,30 @@ function activityForm(el, after) {
   };
 }
 
+// Older copies of one workout (from the same General library workout, or "(week 2)" style names) are shown as one.
+const baseName = (n) => String(n || "").replace(/\s*\((week|wk)\s*\d+\)\s*$/i, "").trim();
+function groupCopies(ws) {
+  const groups = []; (ws || []).forEach((w) => { const b = baseName(w.name).toLowerCase();
+    const g = groups.find((x) => (w.template_id && x.tids.has(w.template_id)) || x.names.has(b));
+    if (g) { g.copies.push(w); g.names.add(b); if (w.template_id) g.tids.add(w.template_id); } else groups.push({ copies: [w], names: new Set([b]), tids: new Set(w.template_id ? [w.template_id] : []) }); });
+  return groups.map((g) => g.copies);
+}
 async function clientWorkouts() {
   const [{ data: ss }, { data: ws }, eng] = await Promise.all([
-    sb.from("workout_sessions").select("id, workout_id, scheduled_date, completed_at, duration_seconds, workouts(name)").eq("client_id", me.id).order("scheduled_date"),
+    sb.from("workout_sessions").select("id, workout_id, scheduled_date, planned_date, completed_at, duration_seconds, workouts(name)").eq("client_id", me.id).order("scheduled_date"),
     sb.from("workouts").select("id, name, created_at, template_id, workout_items(count)").eq("client_id", me.id).order("created_at", { ascending: false }),
     loadEngagement(),
   ]);
   const S = ss || [], t = today();
   // one row per workout. Older copies of the same workout (same General library workout, or "(week 2)" style names) count as one.
-  const base = (n) => String(n || "").replace(/\s*\((week|wk)\s*\d+\)\s*$/i, "").trim().toLowerCase();
-  const groups = []; (ws || []).forEach((w) => { const k = w.template_id ? "t:" + w.template_id : "n:" + base(w.name);
-    const g = groups.find((x) => x.k === k || (x.names.has(base(w.name)))); if (g) { g.ws.push(w); g.names.add(base(w.name)); } else groups.push({ k, ws: [w], names: new Set([base(w.name)]) }); });
-  const rows = groups.map(({ ws: copies }) => {
+  const rows = groupCopies(ws).map((copies) => {
     const ids = copies.map((w) => w.id); const mine = S.filter((x) => ids.includes(x.workout_id));
     const done = mine.filter((x) => x.completed_at).sort((p, q) => q.completed_at.localeCompare(p.completed_at)); const lastDay = done[0]?.completed_at.slice(0, 10) || "";
     // a missed day that was made up later isn't shown as missed
     const open = mine.filter((x) => !x.completed_at && !(x.scheduled_date < t && x.scheduled_date <= lastDay));
     const next = open.find((x) => x.scheduled_date < t) || open.find((x) => x.scheduled_date >= t) || null;
     const w = copies.find((c) => c.id === next?.workout_id) || copies[0]; // the copy to open and plan with (newest unless one is planned)
-    return { w: { ...w, name: w.name.replace(/\s*\((week|wk)\s*\d+\)\s*$/i, "") }, n: w.workout_items?.[0]?.count || 0, open, done, next, last: done[0] || null };
+    return { w: { ...w, name: baseName(w.name) }, n: w.workout_items?.[0]?.count || 0, open, done, next, last: done[0] || null };
   });
   const rank = (r) => !r.next ? 3 : r.next.scheduled_date < t ? 0 : r.next.scheduled_date === t ? 1 : 2;
   rows.sort((p, q) => rank(p) - rank(q) || (p.next && q.next ? p.next.scheduled_date.localeCompare(q.next.scheduled_date) : 0)
@@ -988,8 +1007,13 @@ async function clientWorkouts() {
     : r.next.scheduled_date < t ? `<span class="wst late">Missed ${esc(fmtDate(r.next.scheduled_date))}</span>`
     : r.next.scheduled_date === t ? `<span class="wst now">Today</span>` : `<span class="wst">${esc(fmtDate(r.next.scheduled_date))}</span>`;
   const href = (r) => `#/workout/${r.next?.id || r.last?.id || r.w.id}`;
-  render(`<h1>Workouts</h1>
+  // Plan my week: unplanned workouts (longest since done first) onto free usual days in the next 7 days
+  const freeDays = (days) => Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() + i); return d.toLocaleDateString("en-CA"); })
+    .filter((iso) => days.includes(isoDow(iso)) && !S.some((x) => x.scheduled_date === iso && !x.completed_at));
+  const waiting = rows.filter((r) => !r.next).sort((p, q) => (p.last?.completed_at || "").localeCompare(q.last?.completed_at || ""));
+  render(`<div class="row between"><h1>Workouts</h1><a class="small secondary btnlike" href="#/library">${ICON.library} Exercises</a></div>
     <p class="muted" style="margin:-6px 0 4px">${toDo ? `<b>${toDo} to do this week</b>` : "Nothing due this week"}, ${totalDone} done in total.</p>
+    ${waiting.length ? `<button type="button" class="block secondary" id="planWeek" style="margin:8px 0">Plan my week${me.training_days?.length ? ` on ${daysText(me.training_days)}` : ""}</button>` : ""}
     <div class="qtiles">
       ${qtile("#/log/activity", "walk", "Activity", (() => { const wk = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10); const m = eng.acts.filter((a) => a.activity_date > wk).reduce((x, a) => x + (a.minutes || 0), 0); return m ? `${m} min this week` : "Log a walk, run or class"; })())}
       ${(() => { const n = new Set(eng.activeDays).size; return qtile("#/roulette", "dice", "Exercise roulette", n >= ROULETTE_UNLOCK_DAYS ? "Spin for a surprise move" : `Unlocks in ${ROULETTE_UNLOCK_DAYS - n} active days`, n >= ROULETTE_UNLOCK_DAYS ? "" : "locked"); })()}
@@ -1002,6 +1026,23 @@ async function clientWorkouts() {
         <button type="button" class="wmore" data-wo="${i}" aria-label="Options for ${esc(r.w.name)}">${ICON.more}</button></div>`).join("")
       || `<div class="empty">Your coach hasn't added workouts yet. They'll appear here.</div>`}</div>`);
   $$("[data-wo]").forEach((b) => (b.onclick = () => workoutOptions(rows[+b.dataset.wo])));
+  $("#planWeek")?.addEventListener("click", () => {
+    let days = me.training_days?.length ? [...me.training_days] : [1, 3, 5];
+    document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="pwSheet" role="dialog" aria-label="Plan my week"><div class="picker-box">
+      <div class="row between"><h2 style="margin:0">Plan my week</h2><button type="button" class="small" id="pwX">Cancel</button></div>
+      <p class="muted" style="margin:4px 0 6px">Your workouts that aren't planned yet, on the days you can train in the next 7 days.</p>
+      <label>Days I can train</label><div class="chips" id="pwD">${dayChips(days)}</div>
+      <div id="pwL" style="margin-top:10px"></div><button type="button" class="block" id="pwGo" style="margin-top:10px">Plan it</button></div></div>`);
+    const close = () => $("#pwSheet")?.remove(); $("#pwX").onclick = close;
+    const plan = () => freeDays(days).slice(0, waiting.length).map((d, i) => [d, waiting[i]]);
+    const draw = () => { const p = plan(); $("#pwL").innerHTML = p.length ? p.map(([d, r]) => `<div class="list-item"><div class="grow"><b>${esc(r.w.name)}</b><div class="muted">${d === t ? "Today" : esc(new Date(d + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "short" }))}</div></div></div>`).join("")
+      : `<p class="muted">No free days left this week on those days. Pick more days.</p>`; $("#pwGo").disabled = !p.length; };
+    $$("#pwD [data-wd]").forEach((ch) => (ch.onclick = () => { const d = +ch.dataset.wd; days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d]; ch.classList.toggle("on", days.includes(d)); draw(); }));
+    $("#pwGo").onclick = async () => { const p = plan(); if (!p.length) return; $("#pwGo").disabled = true;
+      const { error } = await sb.from("workout_sessions").insert(p.map(([d, r]) => ({ workout_id: r.w.id, client_id: me.id, scheduled_date: d })));
+      if (fail(error)) { $("#pwGo").disabled = false; return; } close(); toast(`Planned ${p.length} ${p.length === 1 ? "workout" : "workouts"} this week`); clientWorkouts(); };
+    draw();
+  });
 }
 // Everything for one workout in one place: start, plan, move, and every time it was done.
 function workoutOptions(r) {
@@ -1013,7 +1054,7 @@ function workoutOptions(r) {
     <div class="grid2" style="margin-top:8px"><button type="button" class="secondary" id="woPlan">Plan a day</button>
       ${r.next ? `<button type="button" class="secondary" id="woMove">Move ${r.next.scheduled_date === t ? "today's" : esc(fmtDate(r.next.scheduled_date))}</button>` : `<button type="button" class="ghost" id="woView">See exercises</button>`}</div>
     <div class="sec" style="margin-top:14px"><h2>Done</h2><span class="muted">${r.done.length}×</span></div>
-    ${r.done.length ? r.done.slice(0, 20).map((x) => `<a class="list-item" href="#/workout/${x.id}"><div class="grow">${esc(fmtDate(x.completed_at))}</div><span class="muted">${x.duration_seconds ? clock(x.duration_seconds * 1000) : ""}</span><span class="chip good">${ICON.check} Done</span></a>`).join("")
+    ${r.done.length ? r.done.slice(0, 20).map((x) => `<a class="list-item" href="#/workout/${x.id}"><div class="grow">${esc(fmtDate(x.completed_at))}${x.planned_date && x.planned_date !== x.completed_at.slice(0, 10) ? ` <span class="muted">(planned ${esc(fmtDate(x.planned_date))})</span>` : ""}</div><span class="muted">${x.duration_seconds ? clock(x.duration_seconds * 1000) : ""}</span><span class="chip good">${ICON.check} Done</span></a>`).join("")
       : `<p class="muted">Not done yet.</p>`}</div></div>`);
   const close = () => $("#woSheet")?.remove(); $("#woX").onclick = close;
   $("#woSheet").addEventListener("click", (e) => { if (e.target.id === "woSheet") close(); });
@@ -1456,7 +1497,9 @@ async function sessionView(id, startAt) {
       await flushQ();
       const difficulty = +f.d.value, feedback = f.t.value.trim() || null;
       const exNotes = order.filter((x) => notes[x.id]).map((x) => `${x.exercises.name}: ${notes[x.id]}`);
-      const { error } = await sb.from("workout_sessions").update({ completed_at: new Date().toISOString(), duration_seconds: secs, difficulty, client_feedback: feedback }).eq("id", sid);
+      // done on another day than planned: log it on the day it was done, and keep the planned day
+      const moved = d.ses.scheduled_date && d.ses.scheduled_date !== today() ? { scheduled_date: today(), planned_date: d.ses.planned_date || d.ses.scheduled_date } : {};
+      const { error } = await sb.from("workout_sessions").update({ completed_at: new Date().toISOString(), duration_seconds: secs, difficulty, client_feedback: feedback, ...moved }).eq("id", sid);
       if (fail(error)) { btn.disabled = false; return; }
       clearSess(id);
       if (me.trainer_id && me.trainer_id !== me.id) await sb.from("messages").insert({ client_id: me.id, sender_id: me.id,
@@ -1906,7 +1949,12 @@ async function progressView(clientId, embedded = false) {
       ${days.length ? `<div class="chart-wrap"><canvas id="nChart"></canvas></div>` : `<div class="empty">Log food to see your trend.</div>`}</div>`;
     progressView._n = { days, byDay };
   }
-  render(html.replace("<h1>Progress</h1>", `<h1>Progress</h1>${reportHtml}<a class="btn secondary block" href="#/badges" style="margin-bottom:12px">${ICON.medal} Streaks and badges</a>`) + nutHtml); drawProgress(metrics, pbs);
+  const tip = pickForDate(TIPS, today(), 5);
+  const best = (await loadEngagement()).stats.streak.best;
+  const { data: bonus } = await sb.from("exercises").select("id, name, reward_streak").not("reward_streak", "is", null).is("archived_at", null).lte("reward_streak", best).order("reward_streak");
+  const extras = `<div class="card tip"><p class="muted" style="margin:0 0 4px">Coach's tip</p><p style="margin:0">${esc(tip)}</p></div>
+    ${(bonus || []).length ? `<div class="card"><h3>Your bonus videos</h3>${bonus.map((x) => `<a class="list-item" href="#/ex/${x.id}"><span class="avatar">${ICON.library}</span><div class="grow"><b>${esc(x.name)}</b><div class="muted">Unlocked at a ${x.reward_streak}-day streak</div></div></a>`).join("")}</div>` : ""}`;
+  render(html.replace("<h1>Progress</h1>", `<h1>Progress</h1>${reportHtml}<a class="btn secondary block" href="#/badges" style="margin-bottom:12px">${ICON.medal} Streaks and badges</a>`) + nutHtml + extras); drawProgress(metrics, pbs);
   if (progressView._n?.days.length) {
     const { days, byDay } = progressView._n;
     chart("nChart", days.map(fmtDate), [{ label: "Points", data: days.map((d) => byDay[d]) }, { label: "Budget", data: days.map(() => me.daily_points), borderDash: [6, 4], pointRadius: 0, borderColor: "#999" }]);
@@ -2304,7 +2352,14 @@ async function trainerDash() {
     r.wChange != null && r.wChange < 0 && String(r.c.goal || "").match(/lose|kg|weight/i) ? [r, `Down ${-r.wChange} kg in ${r.wWeeks} ${r.wWeeks === 1 ? "week" : "weeks"}`] : null,
   ].filter(Boolean));
   const drafts = listDrafts().filter((d) => draftHref(d));
+  const lwEnd = (() => { const d = new Date(weekStart() + "T12:00:00"); d.setDate(d.getDate() - 1); return d.toLocaleDateString("en-CA"); })();
+  const lwStart = (() => { const d = new Date(lwEnd + "T12:00:00"); d.setDate(d.getDate() - 6); return d.toLocaleDateString("en-CA"); })();
+  const { data: lw } = await sb.from("workout_sessions").select("client_id, scheduled_date, completed_at").eq("trainer_id", me.id).gte("scheduled_date", lwStart).lte("scheduled_date", lwEnd);
+  const lastWeek = rows.map((r) => { const ss = (lw || []).filter((x) => x.client_id === r.c.id); return { r, due: ss.length, done: ss.filter((x) => x.completed_at).length }; }).filter((x) => x.due);
   render(`<h1>${hello}, ${esc(firstName(me))}</h1>
+    ${lastWeek.length ? `<div class="card lastweek"><div class="row between"><h3 style="margin:0">Last week</h3><span class="muted">${esc(fmtDate(lwStart))} – ${esc(fmtDate(lwEnd))}</span></div>
+      ${lastWeek.map(({ r, due, done }) => `<a class="list-item" href="#/client/${r.c.id}"><div class="grow"><b>${esc(r.c.full_name)}</b><div class="muted">${done} of ${due} planned workouts done</div></div>
+        <span class="chip ${done >= due ? "good" : done ? "amber" : "warn"}">${done >= due ? `${ICON.check} All done` : `${due - done} missed`}</span></a>`).join("")}</div>` : ""}
     ${drafts.length ? `<a class="card nudge draft list-item" href="#/workouts" style="color:inherit;text-decoration:none"><div class="grow"><b>${drafts.length === 1 ? `"${esc(drafts[0].name || "Untitled workout")}" isn't saved yet` : `${drafts.length} workouts aren't saved yet`}</b><div class="muted">Tap to continue where you left off</div></div><span class="chip on">Draft</span></a>` : ""}
     <div class="grid2 dash-stats">
       <a class="card" href="#/clients"><span class="stat">${mine.length}</span><span class="stat-label">Clients</span></a>
@@ -2416,40 +2471,39 @@ async function trainerClient(id) {
   const screen = hs?.[0] || null;
   if (!c) return render(`<div class="empty">Client not found.</div>`);
   const prog = await progressView(id, true);
+  const tabKey = "or-ctab-" + id; let tab = "plan"; try { tab = sessionStorage.getItem(tabKey) || "plan"; } catch {}
+  const TABS = [["plan", "Plan"], ["workouts", "Workouts"], ["checkins", "Check-ins"], ["progress", "Progress"], ["notes", "Notes"], ["account", "Account"]];
   render(`<button class="back" onclick="location.hash='#/clients'">← Clients</button>
     <div class="card"><div class="row">${avatar(c, "lg")}<div class="grow"><h2 style="margin:0">${esc(c.full_name)}</h2>
       <div class="muted">${esc(c.goal || "No goal set")}</div></div><button class="small" onclick="location.hash='#/chat/${c.id}'">${ICON.chat} Chat</button></div>
       <div style="margin-top:10px">${(c.equipment || []).map((e) => `<span class="chip">${esc(e)}</span>`).join("") || `<span class="muted">Bodyweight only / not set</span>`}</div>
       ${c.weights_note ? `<p style="margin:10px 0 0"><span class="muted">Weights:</span> ${esc(c.weights_note)}</p>` : ""}</div>
-    <div class="card" id="ccal"><div class="empty">Loading calendar…</div></div>
-    <div class="card" id="chab"></div>
-    <form class="card" id="acc"><h3>Access & payment</h3><div class="grid2">
+    <div class="ctabs" role="tablist">${TABS.map(([k, l]) => `<button type="button" role="tab" data-ct="${k}" aria-selected="${k === tab}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="cpane" data-pane="plan"><div class="card" id="ccal"><div class="empty">Loading calendar…</div></div>
+    <div class="card" id="chab"></div></div>
+    <div class="cpane" data-pane="workouts"><div id="cwk"></div></div>
+    <div class="cpane" data-pane="account"><form class="card" id="acc"><h3>Access & payment</h3><div class="grid2">
       <div><label>Plan</label><select name="plan">${[["free", "Workouts only"], ["library", "Library subscriber"], ["pt", "PT client"]].map(([k, l]) => `<option value="${k}" ${c.plan === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div><label>Paid until</label><input name="until" type="date" value="${c.access_until || ""}"></div></div>
       <div style="margin-top:10px"><button type="button" class="small secondary" data-pass="7" data-plan="library" style="margin:0 6px 6px 0">7-day free trial</button>${CONFIG.OFFERS.filter((o) => o.days).map((o) => `<button type="button" class="small secondary" data-pass="${o.days}" data-plan="${o.key === "package" ? "pt" : "library"}" style="margin:0 6px 6px 0">${esc(o.title)}</button>`).join("")}</div>
       <p class="muted" style="margin:4px 0 0">A pass sets the plan and adds its days from today, or from the end of their current pass.</p>
       <button class="small" style="margin-top:10px">Update access</button>
-      ${c.access_until && c.access_until < today() ? `<span class="chip warn">Expired ${fmtDate(c.access_until)}</span>` : ""}</form>
-    ${healthCard(screen)}
-    <div class="card" id="notes"><div class="row between"><h3>Private notes</h3><span class="muted">Only you see these</span></div>
+      ${c.access_until && c.access_until < today() ? `<span class="chip warn">Expired ${fmtDate(c.access_until)}</span>` : ""}</form></div>
+    <div class="cpane" data-pane="checkins">${healthCard(screen)}
+    ${checkinHistory((cks || []).filter((r) => r.energy != null)) || `<div class="card empty">No check-ins in the last two weeks.</div>`}
+    ${(water || []).length ? `<div class="card"><h3>Water</h3>${waterWeekHtml(water, c.water_goal_ml || waterGoal({ weight: (metrics || []).filter((m) => m.weight_kg).pop()?.weight_kg }))}</div>` : ""}</div>
+    <div class="cpane" data-pane="notes"><div class="card" id="notes"><div class="row between"><h3>Private notes</h3><span class="muted">Only you see these</span></div>
       ${(notes || []).map((n) => `<div class="note"><p>${esc(n.body)}</p><div class="row between"><span class="muted">${fmtTime(n.created_at)}</span><button type="button" class="small ghost" data-nd="${n.id}">Delete</button></div></div>`).join("")}
       <form id="nf"><textarea name="b" maxlength="2000" required placeholder="Session notes, niggles, what they told you" aria-label="New note"></textarea><button class="small" style="margin-top:8px">Add note</button></form></div>
-    ${aiBox([`Suggest next week's workouts for ${firstName(c)}`, `How is ${firstName(c)} progressing?`, `Draft a check-in message to ${firstName(c)}`, "How can I progress their main lifts safely?"])}
-    ${c.photos_opt_in ? `<a class="card row between" href="#/photos/${c.id}" style="text-decoration:none;color:inherit"><div><h3 style="margin:0">Progress photos</h3><p class="muted" style="margin:2px 0 0">Before and after, week by week</p></div>${ICON.progress}</a>` : ""}
-    ${checkinHistory((cks || []).filter((r) => r.energy != null))}
-    ${(water || []).length ? `<div class="card"><h3>Water</h3>${waterWeekHtml(water, c.water_goal_ml || waterGoal({ weight: (metrics || []).filter((m) => m.weight_kg).pop()?.weight_kg }))}</div>` : ""}
-    <div class="card"><div class="row between"><h3>Workouts</h3><button class="small" onclick="location.hash='#/builder/${c.id}'">+ New workout</button></div>
-      ${(tpls || []).length ? `<form class="inline-assign" id="ia"><select id="iaT" aria-label="Saved workout">${tpls.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
-        <input id="iaD" type="date" value="${today()}" aria-label="Date"><button class="small secondary">Assign</button></form>
-        <p class="muted" style="margin:4px 0 8px">Assign one of your saved workouts. You can adjust ${esc(firstName(c))}'s copy straight after.</p>` : ""}
-      ${(wos || []).map((w) => `<a class="list-item" href="#/builder/${c.id}/${w.id}"><div class="grow"><b>${esc(w.name)}</b>
-        <div class="muted">${w.workout_items?.[0]?.count || 0} exercises${w.scheduled_date ? ", " + fmtDate(w.scheduled_date) : ""}${w.duration_seconds ? `, took ${Math.round(w.duration_seconds / 60)} min` : ""}${w.difficulty ? `, felt ${["very easy", "easy", "just right", "hard", "very hard"][w.difficulty - 1]}` : ""}${w.template_id ? `, from "${esc((tpls || []).find((t) => t.id === w.template_id)?.name || "a saved workout")}"` : ""}</div></div>
-        ${w.completed_at ? `<span class="chip good">Done ${fmtDate(w.completed_at)}</span>` : `<span class="chip">Open</span>`}</a>
-        ${w.client_feedback ? `<p class="muted fb-note">"${esc(w.client_feedback)}"</p>` : ""}
-        ${(w.ex_notes || []).map((n) => `<p class="muted fb-note"><b>${esc(n.workout_items?.exercises?.name || "Exercise")}:</b> "${esc(n.note)}"</p>`).join("")}`).join("")
-        || `<div class="empty">No workouts yet.</div>`}</div>
-    ${prog.html}`);
+    ${aiBox([`Suggest next week's workouts for ${firstName(c)}`, `How is ${firstName(c)} progressing?`, `Draft a check-in message to ${firstName(c)}`, "How can I progress their main lifts safely?"])}</div>
+    <div class="cpane" data-pane="progress">${c.photos_opt_in ? `<a class="card row between" href="#/photos/${c.id}" style="text-decoration:none;color:inherit"><div><h3 style="margin:0">Progress photos</h3><p class="muted" style="margin:2px 0 0">Before and after, week by week</p></div>${ICON.progress}</a>` : ""}
+    ${prog.html}</div>`);
+  const showTab = (k) => { tab = k; try { sessionStorage.setItem(tabKey, k); } catch {}
+    $$(".ctabs [data-ct]").forEach((b) => { b.classList.toggle("on", b.dataset.ct === k); b.setAttribute("aria-selected", b.dataset.ct === k); });
+    $$(".cpane").forEach((p2) => (p2.hidden = p2.dataset.pane !== k)); };
+  $$(".ctabs [data-ct]").forEach((b) => (b.onclick = () => showTab(b.dataset.ct))); showTab(tab);
   prog.after();
+  clientWorkoutsPane($("#cwk"), c, tpls || [], wos || [], () => trainerClient(id));
   bindAi(async () => clientContext(c, { logs: await loadLogs(id), wos, cks, screen, water, metrics }));
   $("#clearH")?.addEventListener("click", async () => {
     if (!confirm(`Confirm ${firstName(c)} is cleared to train? Only do this once you're satisfied it's safe, for example after a doctor's go-ahead.`)) return;
@@ -2457,11 +2511,6 @@ async function trainerClient(id) {
     if (!fail(error)) { await sb.from("messages").insert({ client_id: c.id, sender_id: me.id, body: "I've reviewed your health check. You're cleared to train. Let's go!" }); toast("Marked as cleared"); trainerClient(id); }
   });
   coachCalendar($("#ccal"), c); coachHabits($("#chab"), c);
-  $("#ia")?.addEventListener("submit", async (e) => {
-    e.preventDefault(); const t = tpls.find((x) => x.id === $("#iaT").value); if (!t) return;
-    const made = await assignTemplate(t, c.id, $("#iaD").value || today());
-    if (made.length) { toast(made[0].reused ? `Added another day to ${firstName(c)}'s "${t.name}"` : `Assigned "${t.name}". Adjust it for ${firstName(c)} here, or go back.`); if (made[0].reused) trainerClient(id); else go(`builder/${c.id}/${made[0].id}`); }
-  });
   $("#nf").onsubmit = async (e) => {
     e.preventDefault(); const body = e.target.b.value.trim(); if (!body) return;
     const { error } = await sb.from("coach_notes").insert({ trainer_id: me.id, client_id: c.id, body });
@@ -2482,6 +2531,73 @@ async function trainerClient(id) {
     const { error } = await sb.from("profiles").update({ plan: f.plan.value, access_until: f.until.value || null }).eq("id", c.id);
     if (!fail(error)) { toast("Access updated"); await sb.from("messages").insert({ client_id: c.id, sender_id: me.id, body: `Your access is active${f.until.value ? " until " + fmtDate(f.until.value) : ""}. Enjoy!` }); }
   };
+}
+
+// Coach: one client's workouts (each once), with assign from the General library and a programme on their usual days.
+async function clientWorkoutsPane(el, c, tpls, wos, refresh) {
+  const [{ data: ses }, { data: clients }] = await Promise.all([
+    sb.from("workout_sessions").select("id, workout_id, scheduled_date, completed_at, difficulty, client_feedback").eq("client_id", c.id).order("scheduled_date"),
+    sb.from("profiles").select("id, full_name").eq("trainer_id", me.id).neq("id", c.id).order("full_name")]);
+  const S = ses || [], t = today(), who = firstName(c);
+  const rows = groupCopies(wos).map((copies) => { const ids = copies.map((w) => w.id); const mine = S.filter((x) => ids.includes(x.workout_id)); const done = mine.filter((x) => x.completed_at).sort((a, b) => b.completed_at.localeCompare(a.completed_at));
+    const next = mine.filter((x) => !x.completed_at && x.scheduled_date >= t)[0] || null; const w0 = copies.find((w) => w.id === next?.workout_id) || copies[0];
+    return { w: { ...w0, name: baseName(w0.name), ex_notes: copies.flatMap((w) => w.ex_notes || []) }, copies, done, next, last: done[0] || null }; })
+    .sort((a, b) => (a.next ? 0 : 1) - (b.next ? 0 : 1) || (a.next && b.next ? a.next.scheduled_date.localeCompare(b.next.scheduled_date) : (b.last?.completed_at || "").localeCompare(a.last?.completed_at || "")));
+  el.innerHTML = `<div class="card"><div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" id="cwAdd">${ICON.plus} Assign from General library</button>
+      <button type="button" class="small secondary" id="cwProg">Plan a programme</button><button type="button" class="small ghost" onclick="location.hash='#/builder/${c.id}'">Build new</button></div>
+      <p class="muted" style="margin:8px 0 0">${c.training_days?.length ? `${esc(who)} usually trains ${daysText(c.training_days)}. ` : ""}Each workout is stored once; planning it again just adds days.</p></div>
+    <div class="card wlist">${rows.map((r, i) => `<div class="wrow"><a class="grow" href="#/builder/${c.id}/${r.w.id}"><b>${esc(r.w.name)}</b>
+        <div class="muted">${r.next ? `<span class="wst">Next ${r.next.scheduled_date === t ? "today" : esc(fmtDate(r.next.scheduled_date))}</span>` : `<span class="wst none">Not planned</span>`} · ${r.w.workout_items?.[0]?.count || 0} exercises${r.done.length ? ` · done ${r.done.length}×` : ""}${r.last?.difficulty ? `, last felt ${DIFF[r.last.difficulty - 1].toLowerCase()}` : ""}</div>
+        ${r.last?.client_feedback ? `<p class="muted fb-note">"${esc(r.last.client_feedback)}"</p>` : ""}${(r.w.ex_notes || []).slice(0, 2).map((n) => `<p class="muted fb-note"><b>${esc(n.workout_items?.exercises?.name || "Exercise")}:</b> "${esc(n.note)}"</p>`).join("")}</a>
+        <button type="button" class="wmore" data-cm="${i}" aria-label="Options for ${esc(r.w.name)}">${ICON.more}</button></div>`).join("") || `<div class="empty">No workouts yet. Assign one from your General library.</div>`}</div>`;
+  const loadItems = async (wid) => { const { data } = await sb.from("workout_items").select("*").eq("workout_id", wid).order("position"); return data || []; };
+  $("#cwAdd").onclick = () => sheetPick(`Assign to ${who}`, sortBy(tpls, "name").map((x) => ({ value: x.id, label: x.name, sub: wos.some((w) => w.template_id === x.id) ? `${who} has it: adds days, no duplicate` : `${(x.items || []).length} exercises` })),
+    (tid) => { const tp = tpls.find((x) => x.id === tid); coachPlan({ title: `"${tp.name}" for ${who}`, client: c, then: async (dates) => {
+      const made = await assignTemplate(tp, c.id, null, 1, true, { dates }); if (made.length) { toast(`Planned for ${dates.length} ${dates.length === 1 ? "day" : "days"}`); refresh(); } } }); });
+  $("#cwProg").onclick = () => programmeSheet(c, tpls, wos, refresh);
+  $$("[data-cm]", el).forEach((b) => (b.onclick = () => { const r = rows[+b.dataset.cm], w = r.w;
+    sheetPick(w.name, [{ value: "plan", label: "Plan days", sub: "Same workout, more days" }, { value: "edit", label: "Edit for " + who }, ...(clients || []).length ? [{ value: "copy", label: "Copy to another client" }] : [],
+      { value: "lib", label: "Save to General library", sub: w.template_id ? "It came from the library; this saves a new version" : "Reuse it for other clients" }, { value: "del", label: "Delete", sub: "Removes its planned days and logged sets" }], async (v) => {
+      if (v === "edit") return go(`builder/${c.id}/${w.id}`);
+      if (v === "plan") return coachPlan({ title: `Plan "${w.name}"`, client: c, then: async (dates) => { const { error } = await sb.from("workout_sessions").insert(dates.map((d) => ({ workout_id: w.id, client_id: c.id, scheduled_date: d })));
+        if (!fail(error)) { toast(`Planned for ${dates.length} ${dates.length === 1 ? "day" : "days"}`); refresh(); } } });
+      if (v === "copy") return sheetPick(`Copy "${w.name}" to…`, clients.map((x) => ({ value: x.id, label: x.full_name })), async (cid) => { const items = await loadItems(w.id);
+        const w2 = await saveClientCopy({ name: w.name, notes: null, items, id: w.template_id }, cid); if (w2) toast("Copied"); });
+      if (v === "lib") { const items = await loadItems(w.id); const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: w.name, items: items.map(stripItem) }); if (!fail(error)) toast(`Saved to your General library. ${who}'s copy is unchanged.`); return; }
+      if (v === "del") { const n = r.copies.length; if (!confirm(`Delete "${w.name}" for ${who}${n > 1 ? ` (all ${n} older copies)` : ""}, with all its planned days and logged sets? Your General library is not affected.`)) return;
+        const { error } = await sb.from("workouts").delete().in("id", r.copies.map((x) => x.id)); if (!fail(error)) { toast("Deleted"); refresh(); } }
+    }); }));
+}
+// Plan several workouts in turn on chosen weekdays (the client's usual days by default) for a few weeks.
+function programmeSheet(c, tpls, wos, refresh) {
+  const who = firstName(c); const opts = [...wos.map((w) => ({ k: "w:" + w.id, name: w.name, own: true })), ...sortBy(tpls, "name").filter((x) => !wos.some((w) => w.template_id === x.id)).map((x) => ({ k: "t:" + x.id, name: x.name }))];
+  let pick = []; let days = c.training_days?.length ? [...c.training_days] : [1, 3, 5];
+  document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="pgSheet" role="dialog" aria-label="Plan a programme"><div class="picker-box">
+    <div class="row between"><h2 style="margin:0">Plan a programme</h2><button type="button" class="small" id="pgX">Cancel</button></div>
+    <p class="muted" style="margin:4px 0 8px">Tap workouts in the order ${esc(who)} should do them. They rotate over the days you choose.</p>
+    <div id="pgW">${opts.map((o) => `<button type="button" class="list-item sl-item pg-o" data-k="${o.k}"><span class="pg-n"></span><div class="grow"><b>${esc(o.name)}</b><div class="muted">${o.own ? `${esc(who)}'s workout` : "General library"}</div></div></button>`).join("")}</div>
+    <label>Days</label><div class="chips" id="pgD">${dayChips(days)}</div>
+    <div class="grid2"><div><label for="pgS">Start</label><input id="pgS" type="date" value="${nextTrainingDay({ training_days: days }, today())}"></div>
+      <div><label for="pgN">For</label><select id="pgN">${[1, 2, 3, 4, 6, 8].map((n) => `<option value="${n}" ${n === 4 ? "selected" : ""}>${n} ${n === 1 ? "week" : "weeks"}</option>`).join("")}</select></div></div>
+    <p class="muted" id="pgP" style="margin:8px 0 0"></p>
+    <button type="button" class="block" id="pgGo" style="margin-top:10px" disabled>Plan it</button></div></div>`);
+  const close = () => $("#pgSheet")?.remove(); $("#pgX").onclick = close;
+  const plan = () => { const out = []; const s0 = $("#pgS").value; if (!s0 || !pick.length || !days.length) return out;
+    for (let k = 0; k < 7 * +$("#pgN").value; k++) { const d = new Date(s0 + "T12:00:00"); d.setDate(d.getDate() + k); const iso = d.toLocaleDateString("en-CA"); if (days.includes(isoDow(iso))) out.push([iso, pick[out.length % pick.length]]); }
+    return out; };
+  const draw = () => { $$("#pgW .pg-o").forEach((b) => { const n = pick.indexOf(b.dataset.k); b.classList.toggle("on", n >= 0); b.querySelector(".pg-n").textContent = n >= 0 ? n + 1 : ""; });
+    const p = plan(); const nm = (k) => opts.find((o) => o.k === k)?.name;
+    $("#pgP").innerHTML = p.length ? `<b>${p.length} sessions</b>: ${p.slice(0, 5).map(([d, k]) => `${esc(fmtDate(d))} ${esc(nm(k))}`).join(", ")}${p.length > 5 ? "…" : ""}` : "Pick at least one workout and one day.";
+    $("#pgGo").disabled = !p.length; };
+  $$("#pgW .pg-o").forEach((b) => (b.onclick = () => { const k = b.dataset.k; pick = pick.includes(k) ? pick.filter((x) => x !== k) : [...pick, k]; draw(); }));
+  $$("#pgD [data-wd]").forEach((ch) => (ch.onclick = () => { const d = +ch.dataset.wd; days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d]; ch.classList.toggle("on", days.includes(d)); draw(); }));
+  $("#pgS").onchange = draw; $("#pgN").onchange = draw; draw();
+  $("#pgGo").onclick = async () => { const p = plan(); if (!p.length) return; $("#pgGo").disabled = true;
+    for (const k of pick) { const dates = p.filter(([, x]) => x === k).map(([d]) => d); if (!dates.length) continue;
+      if (k.startsWith("w:")) { const { error } = await sb.from("workout_sessions").insert(dates.map((d) => ({ workout_id: k.slice(2), client_id: c.id, scheduled_date: d }))); if (fail(error)) { $("#pgGo").disabled = false; return; } }
+      else { const made = await assignTemplate(tpls.find((x) => x.id === k.slice(2)), c.id, null, 1, false, { dates }); if (!made.length) { $("#pgGo").disabled = false; return; } } }
+    if (c.id !== me.id) await sb.from("messages").insert({ client_id: c.id, sender_id: me.id, body: `Your programme is ready: ${p.length} workouts from ${fmtDate(p[0][0])} to ${fmtDate(p[p.length - 1][0])}, on ${daysText(days)}. Check your calendar.` });
+    close(); toast(`Planned ${p.length} sessions for ${who}`); refresh(); };
 }
 
 const SECTIONS = [
@@ -2730,8 +2846,10 @@ async function builder({ kind, id, clientId }) {
     const fields = g ? FIELDS.filter(([k]) => k !== "target_sets" && k !== "rest_seconds") : FIELDS;
     return `<div class="card build-item ${g ? `in-g ${g.pos === 0 ? "g-first" : ""} ${g.pos === g.size - 1 ? "g-last" : ""}` : ""}" data-i="${i}">
       ${g && g.pos === 0 ? `<div class="g-head"><b>${ICON.link} ${g.name}</b><span class="muted">Done back to back, then rest</span>
-        <div class="grid2"><div><label>Rounds</label><input data-gk="rounds" data-g="${it.group_key}" type="number" inputmode="numeric" min="1" value="${g.rounds}" aria-label="Rounds"></div>
-        <div><label>Rest after each round (s)</label><input data-gk="rest" data-g="${it.group_key}" type="number" inputmode="numeric" min="0" value="${g.rest}" aria-label="Rest after each round in seconds"></div></div></div>` : ""}
+        <div class="grid3"><div><label>Rounds</label><input data-gk="rounds" data-g="${it.group_key}" type="number" inputmode="numeric" min="1" value="${g.rounds}" aria-label="Rounds"></div>
+        <div><label>Each exercise (s)</label><input data-gk="secs" data-g="${it.group_key}" type="number" inputmode="numeric" min="0" placeholder="or reps" value="${(() => { const m = items.filter((x) => x.group_key === it.group_key); const v = m[0]?.target_seconds; return v && m.every((x) => x.target_seconds === v && !x.target_reps) ? v : ""; })()}" aria-label="Seconds for each exercise"></div>
+        <div><label>Rest after round (s)</label><input data-gk="rest" data-g="${it.group_key}" type="number" inputmode="numeric" min="0" value="${g.rest}" aria-label="Rest after each round in seconds"></div></div>
+        <p class="muted" style="margin:6px 0 0;font-size:.8rem">Set a time to make every exercise timed (e.g. 60 for 1 minute), or leave it empty and set reps per exercise.</p></div>` : ""}
       <div class="row" style="gap:10px;align-items:center">
         <button type="button" class="drag" aria-label="Drag to reorder ${esc(ex.name)}. Arrow keys move it.">${ICON.grip}</button>
         <span class="thumb">${mv ? moveSvg(mv, { label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
@@ -2757,13 +2875,18 @@ async function builder({ kind, id, clientId }) {
     }
     items = list;
   };
+  let grp = null; // { sec, sel: Set of item indexes } while choosing exercises for a circuit
   const reorder = () => { items = $$(".build-list").flatMap((l) => $$(".build-item", l).map((el) => ({ ...items[+el.dataset.i], section: l.dataset.sec }))); tidyGroups(); draw(); };
   const draw = () => {
     $("#sections").innerHTML = SECTIONS.map((sec) => {
       const list = items.map((it, i) => [it, i]).filter(([it]) => it.section === sec.key); const plain = list.map(([it]) => it);
-      return `<section class="build-sec"><div class="sec"><h2>${sec.key}</h2><span class="muted">${list.length} ${list.length === 1 ? "exercise" : "exercises"}</span></div>
+      const picking = grp && grp.sec === sec.key;
+      return `<section class="build-sec ${picking ? "picking" : ""}"><div class="sec"><h2>${sec.key}</h2><span class="muted">${list.length} ${list.length === 1 ? "exercise" : "exercises"}</span></div>
+        ${list.length >= 2 && !picking ? `<button type="button" class="small secondary grp-b" data-grp="${sec.key}">${ICON.link} Group into a circuit</button>` : ""}
+        ${picking ? `<div class="grp-bar"><span>${grp.sel.size < 2 ? "Tap the exercises to do back to back (2 or more)" : `${grp.sel.size} selected`}</span><div class="row" style="gap:6px"><button type="button" class="small ghost" id="grpX">Cancel</button><button type="button" class="small" id="grpGo" ${grp.sel.size < 2 ? "disabled" : ""}>Group</button></div></div>` : ""}
         <div class="build-list" data-sec="${sec.key}">${list.map(([it, i], n) => { const g = groupInfo(plain, n); const nx = plain[n + 1];
-          const link = !nx ? "" : g && n < g.end ? "split" : "join"; return itemHtml(it, i, n + 1, g, link); }).join("") || `<p class="muted drop-hint">${sec.hint} Add exercises, or drag one here.</p>`}</div>
+          const link = !nx ? "" : g && n < g.end ? "split" : "join"; const html = itemHtml(it, i, n + 1, g, link);
+          return picking ? html.replace('class="card build-item', `data-gsel="${i}" class="card build-item selectable ${grp.sel.has(i) ? "picked" : ""}`) : html; }).join("") || `<p class="muted drop-hint">${sec.hint} Add exercises, or drag one here.</p>`}</div>
         <button type="button" class="secondary block" data-add="${sec.key}">${ICON.plus} Add to ${sec.key.toLowerCase()}</button></section>`;
     }).join("");
     startMoves($("#sections")); builderDraft?.();
@@ -2785,8 +2908,18 @@ async function builder({ kind, id, clientId }) {
       const at = sec.indexOf(a), key = a.group_key, nk = newGroupKey(); let restOf = sec.filter((x) => x.group_key === key).at(-1)?.rest_seconds || 60;
       for (let j = at + 1; j < sec.length && sec[j].group_key === key; j++) sec[j].group_key = nk;
       a.rest_seconds = restOf; tidyGroups(); draw(); toast("Unpaired"); }));
+    $$("[data-grp]").forEach((b) => (b.onclick = () => { grp = { sec: b.dataset.grp, sel: new Set() }; draw(); $(`.build-sec.picking`)?.scrollIntoView({ block: "start", behavior: "smooth" }); }));
+    $$("[data-gsel]").forEach((c) => c.addEventListener("click", (e) => { if (e.target.closest("button, input")) return; const i = +c.dataset.gsel; grp.sel.has(i) ? grp.sel.delete(i) : grp.sel.add(i); draw(); }, true));
+    $("#grpX")?.addEventListener("click", () => { grp = null; draw(); });
+    $("#grpGo")?.addEventListener("click", () => { const sel = [...grp.sel].map((i) => items[i]); const key = newGroupKey();
+      const secList = items.filter((x) => x.section === grp.sec); const firstAt = secList.findIndex((x) => sel.includes(x)); const others = secList.filter((x) => !sel.includes(x));
+      const ordered = [...others.slice(0, firstAt - secList.slice(0, firstAt).filter((x) => sel.includes(x)).length), ...sel.sort((a, b) => secList.indexOf(a) - secList.indexOf(b)), ...others.slice(firstAt - secList.slice(0, firstAt).filter((x) => sel.includes(x)).length)];
+      const rounds = Math.max(...sel.map((x) => x.target_sets || 0)) || 3; sel.forEach((x, n) => { x.group_key = key; x.target_sets = rounds; x.rest_seconds = n === sel.length - 1 ? (Math.max(...sel.map((y) => y.rest_seconds || 0)) || 60) : 0; });
+      items = [...items.filter((x) => x.section !== grp.sec), ...ordered]; grp = null; tidyGroups(); draw();
+      toast(`Circuit made: ${sel.length} exercises back to back. Set the rounds, time and rest at the top of it.`); });
     $$("#sections [data-gk]").forEach((inp) => (inp.oninput = () => { const v = num(inp.value); const mem = items.filter((x) => x.group_key === inp.dataset.g);
-      if (inp.dataset.gk === "rounds") mem.forEach((x) => (x.target_sets = v)); else mem.forEach((x, n) => (x.rest_seconds = n === mem.length - 1 ? v : 0));
+      if (inp.dataset.gk === "secs") { mem.forEach((x) => { x.target_seconds = v; if (v) x.target_reps = null; }); clearTimeout(inp._t); inp._t = setTimeout(() => { draw(); }, 900); }
+      else if (inp.dataset.gk === "rounds") mem.forEach((x) => (x.target_sets = v)); else mem.forEach((x, n) => (x.rest_seconds = n === mem.length - 1 ? v : 0));
       $("#sum").textContent = `${items.length} ${items.length === 1 ? "exercise" : "exercises"}, about ${estMinutes(items)} minutes`; saveDraftSoon(); }));
     $$("[data-rep]").forEach((b) => (b.onclick = () => {
       const i = +b.dataset.rep; const cur = exOf(items[i]);
@@ -3151,17 +3284,24 @@ async function assignTemplate(t, clientId, start, weeks = 1, notify = true, opts
   return [wk];
 }
 // Plan days for a workout (coach): one date, or the same day every week for a few weeks.
-function coachPlan({ title, date = today(), then }) {
+function coachPlan({ title, date = null, then, client = null }) {
+  const td = client?.training_days?.length ? client.training_days : null;
+  date = date || (td ? nextTrainingDay(client, today()) : today());
   document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="cpSheet" role="dialog" aria-label="${esc(title)}"><div class="picker-box">
     <div class="row between"><h2 style="margin:0">${esc(title)}</h2><button type="button" class="small" id="cpX">Cancel</button></div>
-    <form id="cpF"><label for="cpD">Day</label><input id="cpD" type="date" value="${date}" required>
-      <label for="cpW">Repeat</label><select id="cpW">${[1, 2, 3, 4, 6, 8, 12].map((n) => `<option value="${n}">${n === 1 ? "Just this day" : `Same day every week for ${n} weeks`}</option>`).join("")}</select>
+    <form id="cpF"><label for="cpD">${td ? "Start" : "Day"}</label><input id="cpD" type="date" value="${date}" required>
+      <label for="cpW">Repeat</label><select id="cpW">${[1, 2, 3, 4, 6, 8, 12].map((n) => `<option value="${n}">${n === 1 ? "Just this day" : `Same day every week for ${n} weeks`}</option>`).join("")}
+        ${td ? `<optgroup label="${esc(firstName(client))}'s usual days (${daysText(td)})">${[1, 2, 4, 6, 8].map((n) => `<option value="u${n}">Every ${daysText(td)} for ${n} ${n === 1 ? "week" : "weeks"}</option>`).join("")}</optgroup>` : ""}</select>
       <p class="muted" id="cpHint" style="margin:6px 0 0">It stays one workout. Each day shows separately for your client and on your calendar, with its own tick.</p>
       <button class="block" style="margin-top:12px">Plan it</button></form></div></div>`);
   const close = () => $("#cpSheet")?.remove(); $("#cpX").onclick = close;
-  $("#cpF").onsubmit = (e) => { e.preventDefault(); const d0 = $("#cpD").value; if (!d0) return; const n = +$("#cpW").value;
-    const dates = Array.from({ length: n }, (_, k) => { const d = new Date(d0 + "T12:00:00"); d.setDate(d.getDate() + 7 * k); return d.toLocaleDateString("en-CA"); });
-    close(); then(dates); };
+  const datesFor = () => { const d0 = $("#cpD").value; if (!d0) return []; const v = $("#cpW").value;
+    if (v.startsWith("u")) { const out = []; for (let k = 0; k < 7 * +v.slice(1); k++) { const d = new Date(d0 + "T12:00:00"); d.setDate(d.getDate() + k); const iso = d.toLocaleDateString("en-CA"); if (td.includes(isoDow(iso))) out.push(iso); } return out; }
+    return Array.from({ length: +v }, (_, k) => { const d = new Date(d0 + "T12:00:00"); d.setDate(d.getDate() + 7 * k); return d.toLocaleDateString("en-CA"); }); };
+  const hint = () => { const ds = datesFor(); $("#cpHint").textContent = ds.length > 1 ? `${ds.length} days: ${ds.slice(0, 4).map(fmtDate).join(", ")}${ds.length > 4 ? " and more" : ""}. Still one workout, each day ticked separately.`
+    : "It stays one workout. Each day shows separately for your client and on your calendar, with its own tick."; };
+  $("#cpW").onchange = hint; $("#cpD").onchange = hint;
+  $("#cpF").onsubmit = (e) => { e.preventDefault(); const dates = datesFor(); if (!dates.length) return toast("None of those days fall in that period. Pick another start."); close(); then(dates); };
 }
 // Month calendar of a client's planned days: green tick done, orange planned, orange ! missed (with Follow up).
 // Training days: the weekdays a client can usually work out (1 = Monday … 7 = Sunday).
@@ -3222,7 +3362,7 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
       ${!onTrainingDay(c, k) && k >= today() ? `<p class="tnote">Not one of ${esc(firstName(c))}'s usual days (${daysText(c.training_days)}). You can still plan it.</p>` : ""}
       ${list.map((x) => { const miss = !x.completed_at && x.scheduled_date < today();
         return `<div class="list-item cd-item ${x.completed_at ? "done" : miss ? "missed" : "planned"}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
-          <div class="muted">${x.completed_at ? `Done ${fmtTime(x.completed_at)}${x.duration_seconds ? `, ${Math.round(x.duration_seconds / 60)} min` : ""}${x.difficulty ? `, felt ${DIFF[x.difficulty - 1].toLowerCase()}` : ""}` : miss ? "Not done yet" : "Planned"}</div>
+          <div class="muted">${x.completed_at ? `Done ${fmtTime(x.completed_at)}${x.planned_date && x.planned_date !== x.scheduled_date ? ` (planned for ${fmtDate(x.planned_date)})` : ""}${x.duration_seconds ? `, ${Math.round(x.duration_seconds / 60)} min` : ""}${x.difficulty ? `, felt ${DIFF[x.difficulty - 1].toLowerCase()}` : ""}` : miss ? "Not done yet" : "Planned"}</div>
           ${x.client_feedback ? `<p class="muted fb-note">"${esc(x.client_feedback)}"</p>` : ""}</div>
           <div class="cd-act">${miss ? `<button type="button" class="small warnb" data-fu="${x.id}">Follow up</button>` : ""}
             <a class="small secondary btnlike" href="#/builder/${c.id}/${x.workout_id}">Edit</a>
@@ -3330,9 +3470,10 @@ const sortBy = (list, k) => [...list].sort(k === "name" ? (a, b) => a.name.local
 // it to them on the days you choose. A client gets one copy, which you can tailor; repeating it only adds days.
 async function workoutLibrary(view = "home", arg = null) {
   if (view === "folder") return go("workouts"); // old folder links land on the library
+  if (view === "cfolder") { try { sessionStorage.setItem("or-ctab-" + arg, "workouts"); } catch {} return go("client/" + arg); } // client workouts live on the client page
   const [{ data: tpls }, { data: clients }, { data: cws }, { data: ses }, lib] = await Promise.all([
     sb.from("workout_templates").select("*").order("name"),
-    sb.from("profiles").select("id, full_name, equipment").eq("trainer_id", me.id).order("full_name"),
+    sb.from("profiles").select("id, full_name, equipment, training_days").eq("trainer_id", me.id).order("full_name"),
     sb.from("workouts").select("id, name, client_id, created_at, updated_at, template_id, workout_items(count)").eq("trainer_id", me.id),
     sb.from("workout_sessions").select("id, workout_id, client_id, scheduled_date, completed_at").eq("trainer_id", me.id).gte("scheduled_date", daysAgoIso(60)),
     myLibrary(),
@@ -3348,12 +3489,7 @@ async function workoutLibrary(view = "home", arg = null) {
   const drafts = listDrafts(); const names = Object.fromEntries(C.map((cl) => [cl.id, firstName(cl)]));
   render(view === "home" ? `<div class="row between"><h1>Workouts</h1><button class="small" id="wNew">${ICON.plus} Create workout</button></div>
       ${draftsCard(drafts, names)}
-      <div class="sec"><h2>Client folders</h2></div>
-      <p class="muted" style="margin:-4px 0 8px">Drag a workout from your General library onto a client, or tap <b>Add to client</b>.</p>
-      <div class="cdrops" id="cdrops">${C.map((cl) => { const n = W.filter((w) => w.client_id === cl.id).length; const due = S.filter((x) => x.client_id === cl.id && !x.completed_at && x.scheduled_date >= today() && x.scheduled_date <= wkEnd).length;
-        const miss = S.filter((x) => x.client_id === cl.id && !x.completed_at && x.scheduled_date < today()).length;
-        return `<a class="cdrop" href="#/cfolder/${cl.id}" data-drop="${cl.id}">${ICON.clients}<b>${esc(cName(cl.id))}</b><span class="muted">${n} ${n === 1 ? "workout" : "workouts"}${due ? `, ${due} this week` : ""}</span>${miss ? `<span class="chip warn">${miss} missed</span>` : ""}</a>`; }).join("")
-        || `<div class="empty">Clients appear here once they join with your invite link.</div>`}</div>
+      <p class="muted" style="margin:-4px 0 10px">Build each workout once, then tap <b>Assign</b> to give it to a client on the days you choose. Each client's own workouts are on their page.</p>
       <div class="sec"><h2>General library</h2><span class="muted">${T.length}</span></div>
       <div class="wtools"><input type="search" id="wq" placeholder="Search workouts by name" aria-label="Search workouts">
         <select id="ws" aria-label="Sort">${SORTS.map(([k, l]) => `<option value="${k}" ${k === sortKey ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -3375,12 +3511,13 @@ async function workoutLibrary(view = "home", arg = null) {
     const first = (t.items || []).map((i) => exOf(i.exercise_id)).filter(Boolean).slice(0, 4);
     const secs = SECTIONS.map((sec) => [sec.key, (t.items || []).filter((i) => sectionOf(i) === sec.key).length]).filter(([, k]) => k).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(", ");
     const n = used(t.id);
+    const withWho = [...new Set(W.filter((u) => u.template_id === t.id).map((u) => u.client_id))].map((id) => firstName(C.find((x) => x.id === id) || { full_name: "Me" }));
     return `<div class="card wk" data-tpl="${t.id}"><div class="row" style="gap:8px;align-items:flex-start">
-        <button type="button" class="drag-h" data-drag="${t.id}" aria-label="Drag ${esc(t.name)} onto a client">⠿</button>
         <a href="#/wb/${t.id}" class="wk-head grow" style="color:inherit;text-decoration:none">
         <div class="wk-thumbs">${first.map((x) => moveFor(x) ? `<span class="thumb">${moveSvg(moveFor(x), { animate: false, label: false, props: (x.equipment || []).length > 0 })}</span>` : "").join("")}</div>
-        <b>${esc(t.name)}</b><div class="muted">${(t.items || []).length} exercises (${secs || "empty"}), about ${estMinutes(t.items)} min${n ? `. ${n} ${n === 1 ? "client has" : "clients have"} it` : ""}</div></a></div>
-      <div class="wk-actions"><button class="small" data-give="${t.id}">Add to client</button><button class="small secondary" data-dup="${t.id}">Duplicate</button><button class="small ghost" data-dl="${t.id}">Delete</button></div></div>`;
+        <b>${esc(t.name)}</b><div class="muted">${(t.items || []).length} exercises (${secs || "empty"}), about ${estMinutes(t.items)} min</div></a></div>
+      <div class="wk-actions"><button class="small" data-give="${t.id}">Assign</button><span class="muted grow" style="font-size:.82rem">${withWho.length ? `With ${esc(withWho.join(", "))}` : "Not assigned yet"}</span>
+        <button type="button" class="wmore" data-tm="${t.id}" aria-label="More for ${esc(t.name)}">${ICON.more}</button></div></div>`;
   };
   const cwCard = (w) => { const ds = S.filter((x) => x.workout_id === w.id); const done = ds.filter((x) => x.completed_at).length; const next = ds.filter((x) => !x.completed_at).sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))[0];
     return `<div class="card wk"><a href="#/builder/${w.client_id}/${w.id}" class="wk-head" style="color:inherit;text-decoration:none">
@@ -3398,18 +3535,22 @@ async function workoutLibrary(view = "home", arg = null) {
   };
   const reload = () => workoutLibrary(view, arg);
   // give a library workout to a client on chosen days (reusing their copy if they already have it)
-  const give = (t, cid) => coachPlan({ title: `"${t.name}" for ${firstName(C.find((x) => x.id === cid) || {})}`, then: async (dates) => {
+  const give = (t, cid) => coachPlan({ title: `"${t.name}" for ${firstName(C.find((x) => x.id === cid) || {})}`, client: C.find((x) => x.id === cid), then: async (dates) => {
     const made = await assignTemplate(t, cid, null, 1, true, { dates });
-    if (made.length) { toast(made[0].reused ? `Added ${dates.length} ${dates.length === 1 ? "day" : "days"} to ${cName(cid)}'s existing copy` : `In ${cName(cid)}'s folder, planned for ${dates.length} ${dates.length === 1 ? "day" : "days"}`); reload(); } } });
+    if (made.length) { toast(`Assigned to ${cName(cid)} for ${dates.length} ${dates.length === 1 ? "day" : "days"}${made[0].reused ? ". Added to their existing copy, no duplicate" : ""}`); reload(); } } });
   const pickClient = (title, then) => sheetPick(title, C.map((cl) => ({ value: cl.id, label: cName(cl.id), sub: W.some((w) => w.client_id === cl.id && w.template_id === then.tid) ? "Already has it: adds days" : "" })), then);
   const loadItems = async (wid) => { const { data } = await sb.from("workout_items").select("*").eq("workout_id", wid).order("position"); return data || []; };
+  const dupTpl = async (t) => { const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: `${t.name} (copy)`.slice(0, 120), notes: t.notes, items: t.items }); if (!fail(error)) { toast(`Duplicated "${t.name}"`); reload(); } };
+  const delTpl = async (t) => { if (!confirm(`Delete "${t.name}" from your General library? Clients who already have it keep their copy.`)) return;
+    const { error } = await sb.from("workout_templates").delete().eq("id", t.id); if (!fail(error)) { toast("Deleted"); reload(); } };
   function bindCards() {
-    $$("[data-give]").forEach((b) => (b.onclick = () => { const t = T.find((x) => x.id === b.dataset.give); const f = (cid) => give(t, cid); f.tid = t.id; pickClient(`Add "${t.name}" to…`, f); }));
-    $$("[data-dup]").forEach((b) => (b.onclick = async () => { const t = T.find((x) => x.id === b.dataset.dup);
-      const { error } = await sb.from("workout_templates").insert({ trainer_id: me.id, name: `${t.name} (copy)`.slice(0, 120), notes: t.notes, items: t.items }); if (!fail(error)) { toast(`Duplicated "${t.name}"`); reload(); } }));
-    $$("[data-dl]").forEach((b) => (b.onclick = async () => { const t = T.find((x) => x.id === b.dataset.dl);
-      if (!confirm(`Delete "${t.name}" from your General library? Clients who already have it keep their copy.`)) return;
-      const { error } = await sb.from("workout_templates").delete().eq("id", t.id); if (!fail(error)) { toast("Deleted"); reload(); } }));
+    $$("[data-give]").forEach((b) => (b.onclick = () => { const t = T.find((x) => x.id === b.dataset.give); const f = (cid) => give(t, cid); f.tid = t.id;
+      if (C.length === 1) return f(C[0].id); pickClient(`Assign "${t.name}" to…`, f); }));
+    $$("[data-tm]").forEach((b) => (b.onclick = () => { const t = T.find((x) => x.id === b.dataset.tm);
+      sheetPick(t.name, [{ value: "edit", label: "Edit" }, { value: "dup", label: "Duplicate", sub: "Make a copy to change" }, { value: "del", label: "Delete", sub: "Clients who have it keep their copy" }], (v) => {
+        if (v === "edit") return go("wb/" + t.id); if (v === "dup") return dupTpl(t); delTpl(t); }); }));
+    $$("[data-dup]").forEach((b) => (b.onclick = () => dupTpl(T.find((x) => x.id === b.dataset.dup))));
+    $$("[data-dl]").forEach((b) => (b.onclick = () => delTpl(T.find((x) => x.id === b.dataset.dl))));
     $$("[data-plan]").forEach((b) => (b.onclick = () => { const w = W.find((x) => x.id === b.dataset.plan);
       coachPlan({ title: `Plan "${w.name}"`, then: async (dates) => { const { error } = await sb.from("workout_sessions").insert(dates.map((d) => ({ workout_id: w.id, client_id: w.client_id, scheduled_date: d })));
         if (!fail(error)) { toast(`Planned for ${dates.length} ${dates.length === 1 ? "day" : "days"}. Same workout, no copies.`); reload(); } } }); }));
@@ -3423,25 +3564,6 @@ async function workoutLibrary(view = "home", arg = null) {
       if (!confirm(`Delete "${w.name}" from ${cName(w.client_id)}'s folder, with all its planned days and logged sets? Your General library is not affected.`)) return;
       const { error } = await sb.from("workouts").delete().eq("id", w.id); if (!fail(error)) { toast("Deleted"); reload(); } }));
   }
-  // drag a library workout (by its handle) onto a client folder: works with a mouse and with a finger
-  let drag = null;
-  const zoneAt = (x, y) => document.elementFromPoint(x, y)?.closest("[data-drop]");
-  document.getElementById("wl").addEventListener("pointerdown", (e) => {
-    const h = e.target.closest("[data-drag]"); if (!h || view !== "home") return; e.preventDefault();
-    const card = h.closest(".wk"); const r = card.getBoundingClientRect();
-    const ghost = card.cloneNode(true); ghost.classList.add("drag-ghost"); ghost.style.width = r.width + "px"; ghost.style.left = r.left + "px"; ghost.style.top = r.top + "px"; document.body.appendChild(ghost);
-    drag = { id: h.dataset.drag, ghost, dx: e.clientX - r.left, dy: e.clientY - r.top, zone: null }; card.classList.add("dragging"); document.body.classList.add("is-dragging");
-    $("#cdrops")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  });
-  const move = (e) => { if (!drag) return; drag.ghost.style.left = e.clientX - drag.dx + "px"; drag.ghost.style.top = e.clientY - drag.dy + "px";
-    const z = zoneAt(e.clientX, e.clientY); if (z !== drag.zone) { drag.zone?.classList.remove("over"); z?.classList.add("over"); drag.zone = z; } };
-  const end = (e) => { if (!drag) return; const z = zoneAt(e.clientX, e.clientY); drag.ghost.remove(); drag.zone?.classList.remove("over");
-    $$(".wk.dragging").forEach((x) => x.classList.remove("dragging")); document.body.classList.remove("is-dragging");
-    const t = T.find((x) => x.id === drag.id); drag = null; if (z && t) give(t, z.dataset.drop); };
-  window.addEventListener("pointermove", move); window.addEventListener("pointerup", end, { once: false }); window.addEventListener("pointercancel", end);
-  const unbind = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end); window.removeEventListener("hashchange", unbind); };
-  window.addEventListener("hashchange", unbind);
-
   $("#wNew")?.addEventListener("click", () => go("wb/new"));
   $("#cfAdd")?.addEventListener("click", () => sheetPick(`Add to ${firstName(client)}'s folder`, sortBy(T, "name").map((t) => ({ value: t.id, label: t.name, sub: W.some((w) => w.client_id === client.id && w.template_id === t.id) ? "Already in their folder: adds days" : "" })),
     (tid) => give(T.find((x) => x.id === tid), client.id)));

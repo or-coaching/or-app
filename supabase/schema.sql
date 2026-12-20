@@ -964,3 +964,13 @@ alter table public.exercises add column if not exists archived_at timestamptz;
 -- back to back; rest comes after the whole round (rest_seconds on the last one).
 -- =====================================================================
 alter table public.workout_items add column if not exists group_key text check (length(group_key) <= 40);
+
+-- =====================================================================
+-- DONE ON ANOTHER DAY: a workout done on a different day is logged on the day it was done;
+-- the day it was planned for is kept in planned_date.
+-- =====================================================================
+alter table public.workout_sessions add column if not exists planned_date date;
+update public.workout_sessions
+   set planned_date = scheduled_date, scheduled_date = (completed_at at time zone 'Africa/Johannesburg')::date
+ where completed_at is not null and planned_date is null
+   and scheduled_date <> (completed_at at time zone 'Africa/Johannesburg')::date;
