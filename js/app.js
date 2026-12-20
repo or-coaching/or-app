@@ -36,6 +36,7 @@ document.documentElement.style.setProperty("--primary", BRAND.primary);
 document.documentElement.style.setProperty("--bg", BRAND.ink);
 document.title = CONFIG.APP_NAME;
 $("#brandName").textContent = CONFIG.APP_NAME;
+$("#brandName").insertAdjacentHTML("beforebegin", `<span class="tmark" aria-hidden="true">${brandMark()}</span>`); // the Or. circles beside the logo on every page
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 if (DEMO && !CONFIG.DEMO) document.body.insertAdjacentHTML("afterbegin", `<div class="demo-bar">Sample data: nothing here is real or saved. <a href="${location.pathname}">Back to the real app</a></div>`);
 
@@ -53,6 +54,10 @@ function typeOrder(list) {
   return [...TYPES.filter((t) => present.includes(t)), ...present.filter((t) => !TYPES.includes(t)).sort()];
 }
 const ACTIVITY_TYPES = ["Walk", "Run", "Cycle", "Swim", "Class", "Sport", "Hike", "Yoga", "Other"];
+// Off-app activity (walks, runs, classes) is shown in its own colour (blue) everywhere.
+const offApp = (a) => a && a.type !== "Roulette"; // roulette spins are in-app
+const actLine = (a) => [a.type, a.minutes ? `${a.minutes} min` : "", a.distance_km ? `${a.distance_km} km` : ""].filter(Boolean).join(" · ");
+const actDay = (iso) => (iso === today() ? "Today" : new Date(iso + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" }));
 // Simple, safe fallbacks when the library has no direct match
 const SWAP_HINTS = {
   "Barbell": "use dumbbells or a loaded backpack",
@@ -217,16 +222,16 @@ function heroHtml({ photo, tag, title, sub, actions = "" }) {
 // Two-up tappable blocks for quick actions
 const qtile = (href, ico, title, sub, cls = "") => `<a class="card qtile ${cls}" href="${href}"><span class="qi">${ICON[ico] || ""}</span><b>${esc(title)}</b><span class="muted">${sub}</span></a>`;
 // The client's calendar card (home and Train): active days this month, planned, done and missed workouts.
-function calendarCard(activeDays, sessions, link = true) {
+function calendarCard(activeDays, sessions, link = true, acts = []) {
   const monthStart = today().slice(0, 8) + "01", goal = 20; const n = new Set(activeDays.filter((d) => d >= monthStart)).size;
   return `<div class="sec"><h2>Your calendar</h2>${link ? `<a href="#/workouts">All workouts</a>` : ""}</div>
     <div class="card cal-card"><div class="row between" style="align-items:baseline;margin-bottom:6px"><span><b class="stat" style="font-size:1.4rem">${n}</b> <span class="muted">of ${goal} active days this month</span></span>
       ${me?.training_days?.length ? `<span class="muted" style="font-size:.82rem">Usual days: ${daysText(me.training_days)}</span>` : ""}</div>
       <div class="progress" style="margin-bottom:14px"><div style="width:${Math.min(100, (n / goal) * 100)}%"></div></div>
-      ${monthGrid(activeDays, sessions)}</div>`;
+      ${monthGrid(activeDays, sessions, acts)}</div>`;
 }
-function monthGrid(dates, sessions = []) {
-  const set = new Set(dates); const now = new Date(); const t = today();
+function monthGrid(dates, sessions = [], acts = []) {
+  const set = new Set(dates); acts = acts.filter(offApp); const oaDays = new Set(acts.map((a) => a.activity_date)); const now = new Date(); const t = today();
   const start = new Date(weekStart(now) + "T12:00:00"); start.setDate(start.getDate() - 14);
   const byDay = {}; sessions.forEach((x) => (byDay[x.scheduled_date] ||= []).push(x));
   let cells = "", n = 0;
@@ -239,12 +244,13 @@ function monthGrid(dates, sessions = []) {
       const st = !ss.length ? "" : ss.every((x) => x.completed_at) ? "wdone" : ss.some((x) => !x.completed_at && iso < t) ? "wmiss" : "wplan";
       const label = `${fmtDate(iso)}${ss.length ? `: ${ss.map((x) => x.workouts?.name || "Workout").join(", ")}` : ""}`;
       const inner = st === "wdone" ? ICON.check : st === "wmiss" ? "!" : "";
-      cells += ss.length ? `<a href="#/workout/${(ss.find((x) => !x.completed_at) || ss[0]).id}" class="mc ${lit ? "lit" : ""} ${st} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${esc(label)}" aria-label="${esc(label)}">${inner}</a>`
-        : `<i class="${lit ? "lit" : ""} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${fmtDate(iso)}"></i>`;
+      const oa = oaDays.has(iso) ? "oa" : "";
+      cells += ss.length ? `<a href="#/workout/${(ss.find((x) => !x.completed_at) || ss[0]).id}" class="mc ${oa} ${lit ? "lit" : ""} ${st} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${esc(label)}" aria-label="${esc(label)}">${inner}</a>`
+        : `<i class="${oa} ${lit ? "lit" : ""} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${fmtDate(iso)}${oa ? ": " + esc(acts.filter((a) => a.activity_date === iso).map(actLine).join(", ")) : ""}"></i>`;
     }
   }
   return `<div class="month"><span></span>${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d, i) => `<span class="dl ${me?.training_days?.includes(i + 1) ? "tdh" : ""}">${d}</span>`).join("")}${cells}</div>
-    <div class="ccal-key" style="margin-top:10px"><span><i class="mk done">${ICON.check}</i> Workout done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span><span><i class="mk act"></i> Active day</span></div>`;
+    <div class="ccal-key" style="margin-top:10px"><span><i class="mk done">${ICON.check}</i> Workout done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span><span><i class="mk act"></i> Active day</span><span><i class="mk oa"></i> Walk / activity</span></div>`;
 }
 function passDaysLeft() {
   if (!me?.access_until || me.plan === "free") return null;
@@ -701,7 +707,8 @@ async function clientHome() {
   const ws0 = weekStart();
   const weekStrip = Array.from({ length: 7 }, (_, i) => { const d = new Date(ws0 + "T12:00:00"); d.setDate(d.getDate() + i); const iso = d.toLocaleDateString("en-CA");
     const ss = (calSess || []).filter((x) => x.scheduled_date === iso); const stt = !ss.length ? "" : ss.every((x) => x.completed_at) ? "wdone" : ss.some((x) => !x.completed_at && iso < t) ? "wmiss" : "wplan";
-    return `<span class="wsd ${stt} ${iso === t ? "today" : ""} ${me.training_days?.includes(i + 1) ? "usual" : ""} ${set.has(iso) ? "act" : ""}" title="${esc(fmtDate(iso))}${ss.length ? ": " + esc(ss.map((x) => x.workouts?.name || "Workout").join(", ")) : ""}"><small>${"MTWTFSS"[i]}</small><i>${stt === "wdone" ? ICON.check : stt === "wmiss" ? "!" : ""}</i></span>`; }).join("");
+    const oa = eng.acts.some((a) => offApp(a) && a.activity_date === iso);
+    return `<span class="wsd ${stt} ${iso === t ? "today" : ""} ${me.training_days?.includes(i + 1) ? "usual" : ""} ${set.has(iso) ? "act" : ""} ${oa ? "oa" : ""}" title="${esc(fmtDate(iso))}${ss.length ? ": " + esc(ss.map((x) => x.workouts?.name || "Workout").join(", ")) : ""}"><small>${"MTWTFSS"[i]}</small><i>${stt === "wdone" ? ICON.check : stt === "wmiss" ? "!" : ""}</i></span>`; }).join("");
   const trainBlock = !tracksEx() ? "" : `<div class="card tblock">
     <div class="row between"><span class="chip ${due ? (due.scheduled_date < t ? "warn" : "on") : doneToday ? "good" : ""}">${due ? (due.scheduled_date < t ? `Missed ${esc(fmtDate(due.scheduled_date))}` : "Today") : doneToday ? `${ICON.check} Done today` : "Rest day"}</span><a href="#/workouts" class="muted" style="font-size:.85rem">Train ›</a></div>
     <h2 style="margin:8px 0 2px">${esc(due ? due.name : doneToday ? doneToday.workouts?.name || "Workout" : `Recover well, ${first}`)}</h2>
@@ -719,16 +726,21 @@ async function clientHome() {
       <p class="muted" style="margin:8px 0 0;font-size:.82rem">Best streak ${st.best} days. ${activeThisMonth} active days this month${nextReward ? `. Bonus video at ${nextReward} days` : ""}.</p></a>`;
   render(`<div id="resumeBox"></div>
     <div class="hello"><div><h1 style="margin-bottom:2px">${h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening"}, ${esc(first)}</h1>
-      <p class="muted" style="margin:0">${new Date().toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</p></div>${brandMark()}</div>
+      <p class="muted" style="margin:0">${new Date().toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</p></div></div>
     ${clearanceBanner()}
     <div class="daily">${checkinCard(eng.checkins.find((c) => c.checkin_date === today() && c.energy != null))}${habitsCard(habits)}</div>
     ${trainBlock}
     <div class="qtiles">${foodBlock}${waterBlock}</div>
+    ${(() => { const wkActs = eng.acts.filter((a) => offApp(a) && a.activity_date >= ws0).sort((a, b) => b.activity_date.localeCompare(a.activity_date));
+      return `<div class="card actblock"><div class="row between"><span class="act-h"><span class="act-dot"></span><b>Activity this week</b></span><a href="#/log/activity" class="muted" style="font-size:.85rem">Log ›</a></div>
+        ${wkActs.length ? `<p class="muted" style="margin:4px 0 6px">${wkActs.length} ${wkActs.length === 1 ? "activity" : "activities"}, ${wkActs.reduce((x, a) => x + (a.minutes || 0), 0)} min</p>
+          ${wkActs.slice(0, 3).map((a) => `<div class="act-row"><span>${esc(actLine(a))}</span><span class="muted">${esc(actDay(a.activity_date))}</span></div>`).join("")}`
+          : `<p class="muted" style="margin:4px 0 0">Walks, runs or classes outside your programme count too.</p>`}
+        <a class="btn small act-btn" href="#/log/activity">${ICON.plus} Log a walk or activity</a></div>`; })()}
     ${streakBlock}
     <div class="qtiles">
       ${qtile("#/log/weigh", "scale", "Weigh-in", needW ? `<b class="due">Due this week</b>${w ? `<br>Last ${w.weight_kg} kg` : ""}` : w ? `${w.weight_kg} kg, ${esc(fmtDate(ws[ws.length - 1].metric_date))}` : "Log your first", needW ? "is-due" : "")}
       ${qtile("#/passes", "ticket", "Passes", left ? `${left} ${left === 1 ? "day" : "days"} left` : hasPasses ? "Get a pass" : "See options")}
-      ${!tracksEx() ? qtile("#/log/activity", "walk", "Activity", "Log a walk, run or class") : ""}
     </div>
     <div class="card challenge-card"><div class="grow"><span class="muted" style="font-size:.8rem">Today's challenge</span><div class="q">${esc(challenge)}</div></div>
       ${chDone ? `<button class="small done" disabled>Done</button>` : `<button class="small" id="chDone">Done it</button>`}</div>
@@ -937,9 +949,24 @@ async function recipeView(i) {
 }
 
 async function logView(kind) {
+  if (kind === "activity") return activityLog();
   render(`<button class="back" onclick="history.back()">Back</button><div id="quick"></div>`);
-  const done = () => go("home");
-  if (kind === "activity") activityForm($("#quick"), done); else weighInForm($("#quick"), done);
+  weighInForm($("#quick"), () => go("home"));
+}
+// Activity log: everything done outside the app, newest first, with this week's total
+async function activityLog() {
+  const { data } = await sb.from("activities").select("*").eq("client_id", me.id).order("activity_date", { ascending: false }).order("created_at", { ascending: false }).limit(120);
+  const A = (data || []).filter(offApp); const wk = weekStart(); const thisWeek = A.filter((a) => a.activity_date >= wk);
+  const byWeek = []; A.forEach((a) => { const w = weekStart(new Date(a.activity_date + "T12:00:00")); const g = byWeek.find((x) => x.w === w); g ? g.a.push(a) : byWeek.push({ w, a: [a] }); });
+  render(`<button class="back" onclick="history.back()">Back</button>
+    <h1>Activity</h1><p class="muted" style="margin:-6px 0 10px">Walks, runs, classes and sport outside your programme. Your coach sees these too.</p>
+    <div class="card act-sum"><span class="act-n">${thisWeek.length}</span><div class="grow"><b>this week</b><div class="muted">${thisWeek.reduce((x, a) => x + (a.minutes || 0), 0)} min${thisWeek.some((a) => a.distance_km) ? `, ${+thisWeek.reduce((x, a) => x + Number(a.distance_km || 0), 0).toFixed(1)} km` : ""}</div></div></div>
+    <div id="quick"></div>
+    ${byWeek.map((g) => `<div class="sec"><h2>${g.w === wk ? "This week" : `Week of ${esc(fmtDate(g.w))}`}</h2><span class="muted">${g.a.reduce((x, a) => x + (a.minutes || 0), 0)} min</span></div>
+      <div class="card act-list">${g.a.map((a) => `<div class="list-item act-item"><span class="act-dot"></span><div class="grow"><b>${esc(actLine(a))}</b><div class="muted">${esc(actDay(a.activity_date))}${a.notes ? ` · ${esc(a.notes)}` : ""}</div></div>
+        <button type="button" class="small ghost" data-adel="${a.id}" aria-label="Delete">${ICON.close}</button></div>`).join("")}</div>`).join("") || `<div class="card empty">Nothing logged yet. Add your first walk above.</div>`}`);
+  activityForm($("#quick"), () => activityLog());
+  $$("[data-adel]").forEach((b) => (b.onclick = async () => { if (!confirm("Delete this activity?")) return; const { error } = await sb.from("activities").delete().eq("id", b.dataset.adel); if (!fail(error)) { toast("Deleted"); activityLog(); } }));
 }
 
 async function passesView() {
@@ -966,7 +993,7 @@ function weighInForm(el, after) {
 }
 
 function activityForm(el, after) {
-  el.innerHTML = `<form class="card"><h2>Activity</h2><p class="muted">Walks, runs, classes, sport — anything outside your programme.</p>
+  el.innerHTML = `<form class="card act-form"><h3 style="margin-top:0">Log an activity</h3>
     <label>Type</label><select name="t">${ACTIVITY_TYPES.map((t) => `<option>${t}</option>`).join("")}</select>
     <div class="grid2"><div><label>Minutes</label><input name="m" type="number" inputmode="numeric" required></div>
     <div><label>Distance (km)</label><input name="km" type="number" step="0.1" inputmode="decimal"></div></div>
@@ -1025,7 +1052,7 @@ async function clientWorkouts() {
       ${qtile("#/log/activity", "walk", "Activity", (() => { const wk = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10); const m = eng.acts.filter((a) => a.activity_date > wk).reduce((x, a) => x + (a.minutes || 0), 0); return m ? `${m} min this week` : "Log a walk, run or class"; })())}
       ${(() => { const n = new Set(eng.activeDays).size; return qtile("#/roulette", "dice", "Exercise roulette", n >= ROULETTE_UNLOCK_DAYS ? "Spin for a surprise move" : `Unlocks in ${ROULETTE_UNLOCK_DAYS - n} active days`, n >= ROULETTE_UNLOCK_DAYS ? "" : "locked"); })()}
     </div>
-    ${calendarCard(eng.activeDays, S, false)}
+    ${calendarCard(eng.activeDays, S, false, eng.acts)}
     <div class="sec"><h2>Your workouts</h2><span class="muted">Tap to open, dots for options</span></div>
     <div class="card wlist">${rows.map((r, i) => `<div class="wrow ${r.next && r.next.scheduled_date < t ? "is-late" : ""}">
         <a class="grow" href="${href(r)}"><b>${esc(r.w.name)}</b>
@@ -2362,11 +2389,15 @@ async function trainerDash() {
   const lwEnd = (() => { const d = new Date(weekStart() + "T12:00:00"); d.setDate(d.getDate() - 1); return d.toLocaleDateString("en-CA"); })();
   const lwStart = (() => { const d = new Date(lwEnd + "T12:00:00"); d.setDate(d.getDate() - 6); return d.toLocaleDateString("en-CA"); })();
   const { data: lw } = await sb.from("workout_sessions").select("client_id, scheduled_date, completed_at").eq("trainer_id", me.id).gte("scheduled_date", lwStart).lte("scheduled_date", lwEnd);
+  const { data: wkActs0 } = await sb.from("activities").select("*").in("client_id", rows.map((r) => r.c.id)).gte("activity_date", weekStart()).order("activity_date", { ascending: false });
+  const wkActs = (wkActs0 || []).filter(offApp);
   const lastWeek = rows.map((r) => { const ss = (lw || []).filter((x) => x.client_id === r.c.id); return { r, due: ss.length, done: ss.filter((x) => x.completed_at).length }; }).filter((x) => x.due);
   render(`<h1>${hello}, ${esc(firstName(me))}</h1>
     ${lastWeek.length ? `<div class="card lastweek"><div class="row between"><h3 style="margin:0">Last week</h3><span class="muted">${esc(fmtDate(lwStart))} – ${esc(fmtDate(lwEnd))}</span></div>
       ${lastWeek.map(({ r, due, done }) => `<a class="list-item" href="#/client/${r.c.id}"><div class="grow"><b>${esc(r.c.full_name)}</b><div class="muted">${done} of ${due} planned workouts done</div></div>
         <span class="chip ${done >= due ? "good" : done ? "amber" : "warn"}">${done >= due ? `${ICON.check} All done` : `${due - done} missed`}</span></a>`).join("")}</div>` : ""}
+    ${(wkActs || []).length ? `<div class="card actblock"><div class="row between"><span class="act-h"><span class="act-dot"></span><b>Activity this week</b></span><span class="muted" style="font-size:.85rem">${wkActs.length} logged, ${wkActs.reduce((x, a) => x + (a.minutes || 0), 0)} min</span></div>
+      ${wkActs.slice(0, 8).map((a) => { const r = rows.find((x) => x.c.id === a.client_id); return `<a class="act-row" href="#/client/${a.client_id}" style="color:inherit;text-decoration:none"><span><b>${esc(firstName(r?.c || {}))}</b> ${esc(actLine(a))}</span><span class="muted">${esc(actDay(a.activity_date))}</span></a>`; }).join("")}</div>` : ""}
     ${drafts.length ? `<a class="card nudge draft list-item" href="#/workouts" style="color:inherit;text-decoration:none"><div class="grow"><b>${drafts.length === 1 ? `"${esc(drafts[0].name || "Untitled workout")}" isn't saved yet` : `${drafts.length} workouts aren't saved yet`}</b><div class="muted">Tap to continue where you left off</div></div><span class="chip on">Draft</span></a>` : ""}
     <div class="grid2 dash-stats">
       <a class="card" href="#/clients"><span class="stat">${mine.length}</span><span class="stat-label">Clients</span></a>
@@ -3329,13 +3360,14 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
   const a0 = new Date(anchor + "T12:00:00"); const from = new Date(a0); from.setDate(a0.getDate() - ((a0.getDay() + 6) % 7) - 14);
   const to = new Date(from); to.setDate(to.getDate() + 41); const month = "";
   const in14 = (() => { const d = new Date(); d.setDate(d.getDate() + 27); return iso(d); })();
-  const [{ data: ss }, { data: ws }, { data: tpls }, { data: up }] = await Promise.all([
+  const [{ data: ss }, { data: ws }, { data: tpls }, { data: up }, { data: acts }] = await Promise.all([
     sb.from("workout_sessions").select("*, workouts(name)").eq("client_id", c.id).gte("scheduled_date", iso(from)).lte("scheduled_date", iso(to)).order("scheduled_date"),
     sb.from("workouts").select("id, name, template_id, workout_items(count)").eq("client_id", c.id).order("name"),
     sb.from("workout_templates").select("*").order("name"),
     sb.from("workout_sessions").select("id, scheduled_date, completed_at, workouts(name)").eq("client_id", c.id).gte("scheduled_date", today()).lte("scheduled_date", in14).order("scheduled_date"),
+    sb.from("activities").select("*").eq("client_id", c.id).gte("activity_date", iso(from)).lte("activity_date", iso(to)),
   ]);
-  const S = ss || [], W = ws || [], T = tpls || [], UP = up || [];
+  const S = ss || [], W = ws || [], T = tpls || [], UP = up || [], AC = (acts || []).filter(offApp);
   const byDay = {}; S.forEach((x) => (byDay[x.scheduled_date] ||= []).push(x));
   const state = (list) => !list?.length ? "" : list.every((x) => x.completed_at) ? "done" : list.some((x) => !x.completed_at && x.scheduled_date < today()) ? "missed" : "planned";
   const sel = pick || (today() >= iso(from) && today() <= iso(to) ? today() : null);
@@ -3355,8 +3387,8 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
         const nm = byDay[k]?.[0]?.workouts?.name || "";
         return `<button type="button" class="ccd ${c.training_days?.length && onTrainingDay(c, k) ? "tday" : ""} ${k < today() && !n ? "past" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
           <span class="n">${d.getDate() === 1 ? d.toLocaleDateString("en-ZA", { month: "short" }) + " " : ""}${d.getDate()}</span>${st === "done" ? `<i class="mk">${ICON.check}</i>` : st === "missed" ? `<i class="mk">!</i>` : st ? `<i class="mk dot"></i>` : ""}
-          ${nm ? `<span class="nm">${esc(nm)}${n > 1 ? ` +${n - 1}` : ""}</span>` : ""}</button>`; }).join("")}</div>
-      <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span>${c.training_days?.length ? `<span><i class="mk tdk"></i> Usual day</span>` : ""}</div></div>
+          ${nm ? `<span class="nm">${esc(nm)}${n > 1 ? ` +${n - 1}` : ""}</span>` : ""}${AC.some((a) => a.activity_date === k) ? `<i class="oa-mk" title="${esc(AC.filter((a) => a.activity_date === k).map(actLine).join(", "))}"></i>` : ""}</button>`; }).join("")}</div>
+      <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span>${c.training_days?.length ? `<span><i class="mk tdk"></i> Usual day</span>` : ""}<span><i class="mk oa"></i> Walk / activity</span></div></div>
     <div id="cday"></div>
     <div class="cup"><b>Coming up (next 4 weeks)</b>${UP.map((x) => `<button type="button" class="list-item cup-item" data-goday="${x.scheduled_date}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
         <div class="muted">${x.scheduled_date === today() ? "Today" : new Date(x.scheduled_date + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "short" })}</div></div>
@@ -3375,7 +3407,8 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
             <a class="small secondary btnlike" href="#/builder/${c.id}/${x.workout_id}">Edit</a>
             <button type="button" class="small secondary" data-rep="${x.id}">Repeat</button>
             ${!x.completed_at ? `<button type="button" class="small ghost" data-mv="${x.id}">Move</button><button type="button" class="small ghost" data-rm="${x.id}">Remove</button>` : ""}</div></div>`; }).join("")
-        || `<p class="muted" style="margin:6px 0 0">${past ? "Nothing was planned this day." : "Nothing planned yet. Tap Add workout."}</p>`}</div>`;
+        || `<p class="muted" style="margin:6px 0 0">${past ? "Nothing was planned this day." : "Nothing planned yet. Tap Add workout."}</p>`}
+      ${AC.filter((a) => a.activity_date === k).map((a) => `<div class="list-item act-item"><span class="act-dot"></span><div class="grow"><b>${esc(actLine(a))}</b><div class="muted">Logged by ${esc(firstName(c))}, outside the app${a.notes ? ` · ${esc(a.notes)}` : ""}</div></div></div>`).join("")}</div>`;
     $("#cdAdd", el).onclick = () => addToDay(k);
     $$("[data-fu]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.fu);
       sessionStorage.setItem("or-chat-prefill-" + c.id, `Hi ${firstName(c)}, I see "${x.workouts?.name || "your workout"}" from ${fmtDate(x.scheduled_date)} isn't done yet. How are you doing? Anything getting in the way, or should we adjust it?`);

@@ -37,7 +37,7 @@ a { color: var(--primary); }
 }
 .topbar .logo { height: 30px; width: auto; }
 .topbar .brand { flex: 1; font-family: var(--display); font-weight: 700; font-size: 1.2rem; }
-.topbar .logo:not([style*="none"]) + .brand { visibility: hidden; }
+.topbar .logo:not([style*="none"]) ~ .brand { visibility: hidden; }
 .icon-btn { width: 40px; height: 40px; border-radius: 50%; background: var(--surface); color: var(--text); border: 1px solid var(--line); display: grid; place-items: center; padding: 0; cursor: pointer; }
 
 main { max-width: 720px; margin: 0 auto; padding: 4px 18px 18px; }
@@ -948,3 +948,23 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .forms.bmark { position: static; flex: none; width: 104px; height: 88px; }
 .forms.bmark .f-ring { opacity: .8; }
 .forms.bmark .f-thin { opacity: .3; } .forms.bmark .f-hatch line { opacity: .22; }
+
+/* off-app activity in blue (v38) */
+:root { --act: #7FB2E5; }
+.act-dot { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--act); }
+.act-h { display: inline-flex; align-items: center; gap: 8px; }
+.actblock { border-left: 4px solid var(--act); }
+.act-row { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,.06); font-size: .9rem; }
+.act-btn { margin-top: 10px; background: rgba(127,178,229,.16); color: #CFE3F7; border: 1px solid rgba(127,178,229,.45); }
+.act-sum { display: flex; align-items: center; gap: 12px; border-left: 4px solid var(--act); }
+.act-n { font-family: var(--display); font-size: 2rem; font-weight: 700; color: var(--act); }
+.act-item { gap: 10px; }
+.act-form { border-top: 3px solid var(--act); }
+.wsd.oa i { box-shadow: inset 0 -4px 0 var(--act); }
+.wsd.oa small { color: var(--act); }
+.month .oa { box-shadow: inset 0 0 0 2px var(--act); }
+.mk.oa { width: 14px; height: 14px; border-radius: 4px; box-shadow: inset 0 0 0 2px var(--act); }
+.ccd { position: relative; }
+.ccd .oa-mk { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--act); }
+.topbar .tmark { display: inline-flex; align-items: center; margin-left: 6px; }
+.topbar .tmark .forms.bmark { position: static; width: 44px; height: 37px; }
