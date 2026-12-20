@@ -440,6 +440,10 @@ async function unreadCount() {
 }
 
 async function route() {
+  if (builderDraft && !/^#\/(wb|builder)\//.test(location.hash)) {
+    try { builderDraft(); if (builderDraftKey && localStorage.getItem(builderDraftKey)) toast("Your workout is saved as a draft. Continue it any time from Workouts."); } catch {}
+    builderDraft = null; builderDraftKey = null;
+  }
   if (chatChannel) { sb.removeChannel(chatChannel); chatChannel = null; }
   clearInterval(restT); $("#rest")?.remove(); clearInterval(timerT);
   if (activeSess && !location.hash.startsWith("#/session/")) {
@@ -667,7 +671,7 @@ async function clientHome() {
           : rouletteOpen ? `<button onclick="location.hash='#/roulette'">${ICON.dice} Spin the roulette</button>` : "" })
     : heroHtml({ photo: CONFIG.PHOTOS.today, tag: "Today", title: `Morning, ${first}`, sub: "Log your meals and movement as you go." });
 
-  render(`${heroBlock}
+  render(`<div id="resumeBox"></div>${heroBlock}
     <nav class="chips" aria-label="Shortcuts">
       <a href="#/badges" class="streak">${ICON.flame} ${st.current ? `${st.current}-day streak` : "Start a streak today"}</a>
       ${left ? `<span class="pass">${ICON.ticket} ${left} ${left === 1 ? "day" : "days"} left on your pass</span>` : hasPasses ? `<a href="#/passes">${ICON.ticket} Get a pass</a>` : ""}
@@ -705,7 +709,7 @@ async function clientHome() {
     </div>
     <div class="card tip"><p class="muted" style="margin:0 0 4px">Coach's tip</p><p style="margin:0">${esc(tip)}</p></div>`);
   bindCheckin(clientHome);
-  bindWater(water, clientHome); bindHabits(habits);
+  bindWater(water, clientHome); bindHabits(habits); unfinishedWorkouts();
   celebrateRewards(rewards);
   $("#chDone")?.addEventListener("click", async () => {
     const { error } = await sb.from("challenge_completions").insert({ client_id: me.id, challenge_date: today(), challenge });
@@ -1026,6 +1030,51 @@ function readSess(wid) { try { return JSON.parse(localStorage.getItem(sessKey(wi
 function writeSess(wid, st) { try { localStorage.setItem(sessKey(wid), JSON.stringify(st)); } catch {} }
 function clearSess(wid) { try { localStorage.removeItem(sessKey(wid)); } catch {} }
 const sessElapsed = (st) => (st?.elapsed || 0) + (st?.runningSince ? Date.now() - st.runningSince : 0);
+// Client home: a workout started but not finished (phone died, app closed, or left halfway): resume, log or restart.
+async function unfinishedWorkouts() {
+  const pre = `or-sess-${me.id}-`; let keys = []; try { keys = Object.keys(localStorage).filter((k) => k.startsWith(pre)); } catch {}
+  const states = keys.map((k) => { try { return [k.slice(pre.length), JSON.parse(localStorage.getItem(k))]; } catch { return null; } })
+    .filter((x) => x && x[1] && (x[1].idx > 0 || sessElapsed(x[1]) > 30000));
+  if (!states.length) return;
+  const ids = states.map(([sid]) => sid);
+  const [{ data: open, error }, { data: logs }] = await Promise.all([
+    sb.from("workout_sessions").select("id, completed_at, workouts(name, workout_items(count))").in("id", ids),
+    sb.from("set_logs").select("session_id").in("session_id", ids)]);
+  if (error || !$("#resumeBox")) return;
+  ids.filter((sid) => !(open || []).some((o) => o.id === sid && !o.completed_at)).forEach(clearSess); // finished or removed since
+  const rows = states.filter(([sid]) => (open || []).some((o) => o.id === sid && !o.completed_at));
+  if (!rows.length) return;
+  $("#resumeBox").innerHTML = rows.map(([sid, st]) => { stopClockIfAway(st); const o = open.find((x) => x.id === sid); const n = o.workouts?.workout_items?.[0]?.count || 0;
+    const sets = (logs || []).filter((l) => l.session_id === sid).length; const when = st.lastActive ? new Date(st.lastActive).toLocaleString("en-ZA", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
+    return `<div class="card resume-card"><span class="chip on">Unfinished workout</span><h3 style="margin:6px 0 2px">${esc(o.workouts?.name || "Workout")}</h3>
+      <p class="muted" style="margin:0 0 10px">Stopped at exercise ${(st.idx || 0) + 1}${n ? ` of ${n}` : ""}, ${sets} ${sets === 1 ? "set" : "sets"} logged, ${clock(sessElapsed(st))}${when ? `, ${when}` : ""}.</p>
+      <button class="block" data-rgo="${sid}">Resume where I stopped</button>
+      <div class="grid2" style="margin-top:8px"><button class="secondary" data-rdone="${sid}">Log as completed</button><button class="ghost" data-rover="${sid}" data-n="${sets}">Start over</button></div></div>`; }).join("");
+  $$("[data-rgo]").forEach((b) => (b.onclick = () => go("session/" + b.dataset.rgo)));
+  $$("[data-rdone]").forEach((b) => (b.onclick = () => go(`session/${b.dataset.rdone}/finish`)));
+  $$("[data-rover]").forEach((b) => (b.onclick = async () => { const n = +b.dataset.n;
+    if (n && !confirm(`Start over? The ${n} ${n === 1 ? "set" : "sets"} you logged for this workout will be cleared.`)) return;
+    if (await restartSession(b.dataset.rover)) go("session/" + b.dataset.rover); }));
+}
+// If the phone locked, died or the app closed mid-workout, stop the clock at the last moment the workout was on screen.
+const AWAY_MS = 5 * 60 * 1000;
+function stopClockIfAway(st) {
+  if (!st?.runningSince || !st.lastActive || Date.now() - st.lastActive < AWAY_MS) return false;
+  st.elapsed = (st.elapsed || 0) + Math.max(0, st.lastActive - st.runningSince); st.runningSince = null; st.paused = true; return true;
+}
+let sessAwayCheck = null; // set by the open workout; runs when the phone comes back
+document.addEventListener("visibilitychange", () => {
+  if (!activeSess) return; const st = activeSess.st;
+  if (document.visibilityState === "hidden") { st.lastActive = Date.now(); writeSess(activeSess.id, st); }
+  else sessAwayCheck?.();
+});
+window.addEventListener("pagehide", () => { if (activeSess) { activeSess.st.lastActive = Date.now(); writeSess(activeSess.id, activeSess.st); } });
+// Start a workout day over: clear the sets logged for it (also any waiting to sync) and the saved place.
+async function restartSession(sid) {
+  writeQ(readQ().filter((r) => r.session_id !== sid));
+  const { error } = await sb.from("set_logs").delete().eq("session_id", sid).eq("client_id", me.id);
+  if (fail(error)) return false; clearSess(sid); return true;
+}
 const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`; };
 const setLabel = (l) => (l.seconds && !l.reps ? `${l.seconds}s` : `${l.reps ?? "–"}`) + (l.weight_kg ? ` × ${l.weight_kg} kg` : "");
@@ -1129,8 +1178,11 @@ async function sessionView(id, startAt) {
   if (w.completed_at) return go("workout/" + id);
   const { data: lib } = await sb.from("exercises").select("id,name,muscle_group,equipment").is("archived_at", null);
   let st = readSess(id) || { idx: 0, elapsed: 0, runningSince: Date.now(), startedAt: new Date().toISOString() };
-  if (startAt != null && startAt !== "") st.idx = Math.min(order.length - 1, Math.max(0, +startAt));
+  const wasAway = stopClockIfAway(st); const finishNow = startAt === "finish";
+  if (startAt != null && startAt !== "" && /^\d+$/.test(startAt)) st.idx = Math.min(order.length - 1, Math.max(0, +startAt));
+  if (!wasAway && !finishNow && st.paused) { st.paused = false; st.runningSince = null; } // opening it again means carry on
   if (!st.runningSince && !st.paused) st.runningSince = Date.now();
+  st.lastActive = Date.now();
   const save = () => writeSess(id, st);
   save(); activeSess = { id, get st() { return st; } };
   $("#tabbar").hidden = true;
@@ -1196,7 +1248,26 @@ async function sessionView(id, startAt) {
     bind(it, nextIt, timed, g);
   };
 
-  const ticker = setInterval(() => { const c = $("#sClock"); if (!c) return clearInterval(ticker); c.textContent = clock(sessElapsed(st)); }, 1000);
+  let tk = 0;
+  const ticker = setInterval(() => { const c = $("#sClock"); if (!c) return clearInterval(ticker);
+    if (document.visibilityState === "visible") { st.lastActive = Date.now(); if (++tk % 10 === 0) save(); } c.textContent = clock(sessElapsed(st)); }, 1000);
+  // back after the phone locked or died: carry on, log it as done, or start again
+  const welcomeBack = () => {
+    if ($("#rz")) return; const it = order[st.idx];
+    document.body.insertAdjacentHTML("beforeend", `<div class="celebrate" id="rz" role="dialog" aria-label="Carry on with your workout"><div class="box">
+      <h2>Welcome back</h2><p class="muted">You stopped at exercise ${st.idx + 1} of ${order.length}: <b>${esc(it.exercises.name)}</b>. ${mine.length} ${mine.length === 1 ? "set" : "sets"} logged, ${clock(st.elapsed)} on the clock. The clock stopped when you left.</p>
+      <button class="block" id="rzGo">Resume where I stopped</button>
+      <button class="block secondary" id="rzDone" style="margin-top:8px">Log it as completed</button>
+      <button class="block ghost" id="rzOver" style="margin-top:8px">Start over</button></div></div>`);
+    $("#rzGo").onclick = () => { $("#rz").remove(); st.paused = false; st.runningSince = Date.now(); st.lastActive = Date.now(); save(); };
+    $("#rzDone").onclick = () => { $("#rz").remove(); finish(true); };
+    $("#rzOver").onclick = async () => {
+      if (mine.length && !confirm(`Start over? The ${mine.length} ${mine.length === 1 ? "set" : "sets"} you logged for this workout will be cleared.`)) return;
+      if (!(await restartSession(sid))) return; $("#rz").remove();
+      mine = []; st = { idx: 0, elapsed: 0, runningSince: Date.now(), lastActive: Date.now(), startedAt: new Date().toISOString() }; save();
+      activeSess = { id, get st() { return st; } }; toast("Starting fresh"); draw(); window.scrollTo(0, 0); };
+  };
+  sessAwayCheck = () => { if (!$("#sClock")) { sessAwayCheck = null; return; } if (stopClockIfAway(st)) { save(); clearInterval(timerT); $("#sClock").textContent = clock(sessElapsed(st)); welcomeBack(); } };
   let flushNote = async () => {};
   const goTo = async (i) => { await flushNote(); clearInterval(timerT); st.idx = i; save(); draw(); window.scrollTo(0, 0); };
 
@@ -1300,10 +1371,10 @@ async function sessionView(id, startAt) {
     };
   };
 
-  const finish = async () => {
+  const finish = async (asked = false) => {
     await flushNote();
     const totalSets = order.reduce((s, x) => s + (x.target_sets || 3), 0);
-    if (mine.length < totalSets && !confirm(`You've done ${mine.length} of ${totalSets} sets. Finish the workout anyway?`)) return;
+    if (!asked && mine.length < totalSets && !confirm(`You've done ${mine.length} of ${totalSets} sets. Finish the workout anyway?`)) return;
     clearInterval(timerT); clearInterval(ticker);
     st.elapsed = sessElapsed(st); st.runningSince = null; save();
     const secs = Math.round(st.elapsed / 1000);
@@ -1342,6 +1413,7 @@ async function sessionView(id, startAt) {
     };
   };
   draw();
+  if (finishNow) finish(true); else if (wasAway) welcomeBack();
 }
 
 // ---------------------------------------------------------------- client exercise library
@@ -2177,7 +2249,9 @@ async function trainerDash() {
     r.s7 >= 4 ? [r, `Active on ${r.s7} of the last 7 days`] : null,
     r.wChange != null && r.wChange < 0 && String(r.c.goal || "").match(/lose|kg|weight/i) ? [r, `Down ${-r.wChange} kg in ${r.wWeeks} ${r.wWeeks === 1 ? "week" : "weeks"}`] : null,
   ].filter(Boolean));
+  const drafts = listDrafts().filter((d) => draftHref(d));
   render(`<h1>${hello}, ${esc(firstName(me))}</h1>
+    ${drafts.length ? `<a class="card nudge draft list-item" href="#/workouts" style="color:inherit;text-decoration:none"><div class="grow"><b>${drafts.length === 1 ? `"${esc(drafts[0].name || "Untitled workout")}" isn't saved yet` : `${drafts.length} workouts aren't saved yet`}</b><div class="muted">Tap to continue where you left off</div></div><span class="chip on">Draft</span></a>` : ""}
     <div class="grid2 dash-stats">
       <a class="card" href="#/clients"><span class="stat">${mine.length}</span><span class="stat-label">Clients</span></a>
       <div class="card"><span class="stat">${active7}</span><span class="stat-label">Active this week</span></div>
@@ -2724,14 +2798,15 @@ async function builder({ kind, id, clientId }) {
 
   // ---------- draft: saved on this phone as you build, so a refresh or a slip of the thumb loses nothing
   const dKey = `or-draft-${me.id}-${isTpl ? "t" : "c"}-${id || "new"}-${clientId || ""}`;
-  const snapshot = () => { const f = $("#wf"); return { name: f.name.value, notes: f.notes.value, date: f.date?.value || null, folder: $("#wfo")?.value || "", items, fromTpl, at: Date.now() }; };
+  const snapshot = () => { const f = $("#wf"); return { name: f.name.value, notes: f.notes.value, date: f.date?.value || null, folder: $("#wfo")?.value || "", items, fromTpl, at: Date.now(),
+    kind: isTpl ? "t" : "c", wid: id || null, clientId: clientId || null }; };
   const original = JSON.stringify({ name: w?.name || "", notes: w?.notes || "", items: items.map(stripItem) });
   // written straight away (it's tiny), so even leaving mid-word keeps everything
   const saveDraftSoon = () => { if (!$("#wf")) return; try {
     const s2 = snapshot(); if (JSON.stringify({ name: s2.name, notes: s2.notes || "", items: s2.items.map(stripItem) }) === original) return localStorage.removeItem(dKey);
     localStorage.setItem(dKey, JSON.stringify(s2)); } catch {} };
-  const clearDraft = () => { builderDraft = null; try { localStorage.removeItem(dKey); } catch {} };
-  builderDraft = saveDraftSoon;
+  const clearDraft = () => { builderDraft = null; builderDraftKey = null; try { localStorage.removeItem(dKey); } catch {} };
+  builderDraft = saveDraftSoon; builderDraftKey = dKey;
   $("#wf").addEventListener("input", saveDraftSoon); $("#wf").addEventListener("change", saveDraftSoon);
   let draft = null; try { draft = JSON.parse(localStorage.getItem(dKey) || "null"); } catch {}
   if (draft && draft.items) {
@@ -2742,9 +2817,11 @@ async function builder({ kind, id, clientId }) {
       f.name.value = draft.name || ""; f.notes.value = draft.notes || ""; if (f.date && draft.date) f.date.value = draft.date;
       if ($("#wfo") && draft.folder && [...$("#wfo").options].some((o) => o.value === draft.folder)) $("#wfo").value = draft.folder; folderHint();
       $("#draftBar").innerHTML = ""; draw(); toast("Draft restored"); };
-    $("#drNo").onclick = () => { clearDraft(); $("#draftBar").innerHTML = ""; };
+    $("#drNo").onclick = () => { clearDraft(); builderDraft = saveDraftSoon; builderDraftKey = dKey; $("#draftBar").innerHTML = ""; };
   }
   draw();
+  if (draft?.items && sessionStorage.getItem("or-draft-auto") === dKey) $("#drUse").click();
+  sessionStorage.removeItem("or-draft-auto");
 
   $("#tpl")?.addEventListener("change", (e) => {
     const t = templates.find((x) => x.id === e.target.value); if (!t) { fromTpl = null; return; }
@@ -3150,7 +3227,30 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
 
 // A copy of a workout in a client's folder, without a date (the coach schedules it later or the client picks it).
 async function saveClientCopy(t, clientId) { const ws = await assignTemplate({ ...t, id: t.id || null }, clientId, null, 1, false, { reuse: false }); return ws[0] || null; }
-let builderDraft = null;
+let builderDraft = null, builderDraftKey = null;
+// Workouts being built but not saved yet (kept on this device, every change, until saved or discarded)
+function listDrafts() {
+  const pre = `or-draft-${me.id}-`; const out = [];
+  try { Object.keys(localStorage).filter((k) => k.startsWith(pre)).forEach((k) => { try { const d = JSON.parse(localStorage.getItem(k)); if (d?.items) out.push({ key: k, ...d }); } catch {} }); } catch {}
+  return out.sort((a, b) => (b.at || 0) - (a.at || 0));
+}
+function draftHref(d) {
+  if (d.kind === "c") return `#/builder/${d.clientId}${d.wid ? "/" + d.wid : ""}`;
+  if (d.kind === "t") return `#/wb/${d.wid || "new"}`;
+  return d.key.includes("-t-new-") ? "#/wb/new" : null; // drafts saved before this change
+}
+function draftsCard(drafts, names = {}) {
+  const list = drafts.filter((d) => draftHref(d)); if (!list.length) return "";
+  return `<div class="card drafts"><div class="row between"><h3 style="margin:0">Still editing</h3><span class="muted">${list.length} not saved yet</span></div>
+    ${list.map((d) => { const when = d.at ? new Date(d.at).toLocaleString("en-ZA", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+      const where = d.kind === "c" ? `For ${esc(names[d.clientId] || "a client")}` : "General library";
+      return `<div class="list-item"><div class="grow"><b>${esc(d.name || "Untitled workout")}</b><div class="muted">${where}${d.wid ? ", changes to a saved workout" : ""}, ${d.items.length} ${d.items.length === 1 ? "exercise" : "exercises"}${when ? `, ${when}` : ""}</div></div>
+        <div class="row" style="gap:6px"><button type="button" class="small" data-drgo="${esc(d.key)}">Continue</button><button type="button" class="small ghost" data-drx="${esc(d.key)}" aria-label="Discard draft">Discard</button></div></div>`; }).join("")}</div>`;
+}
+function bindDrafts(drafts, onChange) {
+  $$("[data-drgo]").forEach((b) => (b.onclick = () => { const d = drafts.find((x) => x.key === b.dataset.drgo); if (!d) return; sessionStorage.setItem("or-draft-auto", d.key); location.hash = draftHref(d); }));
+  $$("[data-drx]").forEach((b) => (b.onclick = () => { if (!confirm("Discard this draft? The unsaved changes will be lost.")) return; try { localStorage.removeItem(b.dataset.drx); } catch {} toast("Draft discarded"); onChange?.(); }));
+}
 function folderOptions(folders, selected = "", clients = []) {
   return `<option value="" selected>General library</option>
     ${(clients || []).length ? `<optgroup label="A client's folder (their own copy)">${clients.map((cl) => `<option value="client:${cl.id}">${esc(cl.id === me.id ? "Me (My training)" : cl.full_name)}</option>`).join("")}</optgroup>` : ""}`;
@@ -3191,7 +3291,9 @@ async function workoutLibrary(view = "home", arg = null) {
   const sortKey = localStorage.getItem("or-wsort") || "name";
   const wkEnd = (() => { const d = new Date(); d.setDate(d.getDate() + 6); return d.toLocaleDateString("en-CA"); })();
 
+  const drafts = listDrafts(); const names = Object.fromEntries(C.map((cl) => [cl.id, firstName(cl)]));
   render(view === "home" ? `<div class="row between"><h1>Workouts</h1><button class="small" id="wNew">${ICON.plus} Create workout</button></div>
+      ${draftsCard(drafts, names)}
       <div class="sec"><h2>Client folders</h2></div>
       <p class="muted" style="margin:-4px 0 8px">Drag a workout from your General library onto a client, or tap <b>Add to client</b>.</p>
       <div class="cdrops" id="cdrops">${C.map((cl) => { const n = W.filter((w) => w.client_id === cl.id).length; const due = S.filter((x) => x.client_id === cl.id && !x.completed_at && x.scheduled_date >= today() && x.scheduled_date <= wkEnd).length;
@@ -3201,9 +3303,10 @@ async function workoutLibrary(view = "home", arg = null) {
       <div class="sec"><h2>General library</h2><span class="muted">${T.length}</span></div>
       <div class="wtools"><input type="search" id="wq" placeholder="Search workouts by name" aria-label="Search workouts">
         <select id="ws" aria-label="Sort">${SORTS.map(([k, l]) => `<option value="${k}" ${k === sortKey ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div id="wDraft"></div><div id="wl"></div>`
+      <div id="wl"></div>`
     : `<button class="back" onclick="location.hash='#/workouts'">Workouts</button>
       <div class="row between"><h1>${esc(client.id === me.id ? "My training" : client.full_name)}</h1><a class="small secondary btnlike" href="#/client/${client.id}">Calendar</a></div>
+      ${draftsCard(drafts.filter((d) => d.kind === "c" && d.clientId === client.id), names)}
       <p class="muted">Every workout made for ${esc(firstName(client))}. Each is stored once; plan it on as many days as you like.</p>
       <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap"><button class="small" onclick="location.hash='#/builder/${client.id}'">${ICON.plus} New workout for ${esc(firstName(client))}</button>
         <button class="small secondary" id="cfAdd">Add from General library</button></div>
@@ -3211,12 +3314,7 @@ async function workoutLibrary(view = "home", arg = null) {
         <select id="ws" aria-label="Sort">${SORTS.map(([k, l]) => `<option value="${k}" ${k === sortKey ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div id="wl"></div>`);
 
-  // unfinished workouts saved on this phone
-  const drafts = Object.keys(localStorage).filter((k) => k.startsWith(`or-draft-${me.id}-t-new`)).map((k) => { try { return [k, JSON.parse(localStorage.getItem(k))]; } catch { return null; } }).filter(Boolean);
-  if (drafts.length && $("#wDraft")) $("#wDraft").innerHTML = drafts.map(([k, d]) => `<div class="card nudge draft row between"><div><b>Unfinished: ${esc(d.name || "Untitled workout")}</b><div class="muted">${d.items?.length || 0} exercises, not saved yet</div></div>
-    <div class="row" style="gap:6px"><button class="small" data-dr="${esc(k)}">Continue</button><button class="small ghost" data-drx="${esc(k)}">Discard</button></div></div>`).join("");
-  $$("[data-dr]").forEach((b) => (b.onclick = () => go("wb/new")));
-  $$("[data-drx]").forEach((b) => (b.onclick = () => { localStorage.removeItem(b.dataset.drx); b.closest(".card").remove(); }));
+  bindDrafts(drafts, () => workoutLibrary(view, arg));
 
   const used = (tid) => new Set(W.filter((u) => u.template_id === tid).map((u) => u.client_id)).size;
   const tplCard = (t) => {

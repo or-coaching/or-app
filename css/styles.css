@@ -846,3 +846,8 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .circ-strip .cs.cur { border-color: #9CB59A; background: rgba(156,181,154,.12); }
 .circ-strip .cs.cur span { background: #9CB59A; color: #1B1F1C; }
 .circ-strip .cs.ok i { color: #7FD48A; opacity: 1; }
+
+/* drafts and unfinished workouts (v31) */
+.card.drafts .list-item { margin-top: 8px; gap: 8px; }
+.card.drafts .list-item .muted { font-size: .82rem; }
+.resume-card { border: 1px solid rgba(232,161,59,.45); background: rgba(232,161,59,.08); }
