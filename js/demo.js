@@ -26,7 +26,7 @@ function seed() {
   const db = {
     profiles: [
       { id: TRAINER, full_name: "Your coach", email: "coach@demo", role: "trainer", trainer_id: null, equipment: [], tracks: [], library_free: false, plan: "free", referral_code: "COACH001", created_at: at(-90) },
-      { id: CLIENT, full_name: "Thandi Mokoena", email: "thandi@demo", role: "client", trainer_id: TRAINER, goal: "Lose 6 kg and deadlift my body weight", weights_note: "Dumbbells 5 kg and 8 kg, 12 kg kettlebell at home; gym on Saturdays",
+      { id: CLIENT, full_name: "Thandi Mokoena", email: "thandi@demo", training_days: [1, 4, 5], role: "client", trainer_id: TRAINER, goal: "Lose 6 kg and deadlift my body weight", weights_note: "Dumbbells 5 kg and 8 kg, 12 kg kettlebell at home; gym on Saturdays",
         equipment: ["Dumbbells", "Resistance bands", "Yoga mat"], tracks: ["exercise", "nutrition"], daily_points: 32, goal_weight_kg: 78,
         plan: "library", access_until: day(11), popia_consent_at: at(-40), created_at: at(-40), referral_code: "THANDI01", nutrition_mode: "points", daily_kcal: 1600 },
       { id: CLIENT2, full_name: "Jess van Wyk", email: "jess@demo", role: "client", trainer_id: TRAINER, goal: "Run 10 km", equipment: ["Full gym"],

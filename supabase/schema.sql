@@ -945,3 +945,10 @@ create policy "client ticks own habits" on public.habit_logs for all
     and exists (select 1 from public.habits h where h.id = habit_id and h.client_id = auth.uid()));
 drop policy if exists "coach reads habit ticks" on public.habit_logs;
 create policy "coach reads habit ticks" on public.habit_logs for select using (public.coaches(client_id));
+
+-- =====================================================================
+-- TRAINING DAYS: the days a client can usually work out (1 = Monday … 7 = Sunday)
+-- =====================================================================
+alter table public.profiles add column if not exists training_days smallint[];
+alter table public.profiles drop constraint if exists profiles_training_days_check;
+alter table public.profiles add constraint profiles_training_days_check check (training_days is null or training_days <@ array[1,2,3,4,5,6,7]::smallint[]);

@@ -222,7 +222,7 @@ function monthGrid(dates, sessions = []) {
         : `<i class="${lit ? "lit" : ""} ${iso === t ? "today" : ""} ${iso > t ? "future" : ""}" style="--n:${lit ? n++ : 0}" title="${fmtDate(iso)}"></i>`;
     }
   }
-  return `<div class="month"><span></span>${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => `<span class="dl">${d}</span>`).join("")}${cells}</div>
+  return `<div class="month"><span></span>${["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d, i) => `<span class="dl ${me?.training_days?.includes(i + 1) ? "tdh" : ""}">${d}</span>`).join("")}${cells}</div>
     <div class="ccal-key" style="margin-top:10px"><span><i class="mk done">${ICON.check}</i> Workout done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span><span><i class="mk act"></i> Active day</span></div>`;
 }
 function passDaysLeft() {
@@ -1917,6 +1917,8 @@ async function profileView() {
       ${cv ? `<label>What do I want to track?</label>
       <div id="tr">${[["exercise", "Exercise"], ["nutrition", "Nutrition"]].map(([k, l]) => `<span class="chip ${(me.tracks || ["exercise"]).includes(k) ? "on" : ""}" data-t="${k}" role="button">${l}</span>`).join("")}</div>
       <label>My goal</label><input name="goal" value="${esc(me.goal)}" placeholder="e.g. Lose 5 kg, run 5 km, get stronger">
+      <label>Days I can usually work out</label><p class="muted">Your coach plans your workouts around these days.</p>
+      <div class="chips" id="tdy">${dayChips(me.training_days)}</div>
       <label>Equipment I have</label><p class="muted">Your coach uses this to fit workouts to your space.</p>
       <div id="eq">${EQUIPMENT.map((e) => `<span class="chip ${owned.includes(e) ? "on" : ""}" data-e="${esc(e)}" role="button">${esc(e)}</span>`).join("")}</div>
       <label for="wts">Weights I have or use</label>
@@ -1930,13 +1932,14 @@ async function profileView() {
       <div class="grid2"><button class="secondary" id="export">Download my data</button><button class="secondary" id="delReq">Request deletion</button></div></div>`
       : `<div class="card"><h3>Install on your phone</h3><p class="muted">iPhone: Safari → Share → Add to Home Screen. Android: Chrome menu → Install app. Share this same tip with clients.</p></div>`}
     <p class="muted" style="text-align:center">${esc(session.user.email)}</p>`);
-  $$("#eq .chip, #tr .chip").forEach((c) => (c.onclick = () => c.classList.toggle("on")));
+  $$("#eq .chip, #tr .chip, #tdy .chip").forEach((c) => (c.onclick = () => c.classList.toggle("on")));
   $("#pf").onsubmit = async (e) => {
     e.preventDefault(); const f = e.target;
     const upd = { full_name: f.name.value };
     if (cv) {
       upd.goal = f.goal.value; upd.equipment = $$("#eq .chip.on").map((c) => c.dataset.e); upd.weights_note = f.wts.value.trim() || null;
       upd.tracks = $$("#tr .chip.on").map((c) => c.dataset.t);
+      const td = $$("#tdy .chip.on").map((c) => +c.dataset.wd); upd.training_days = td.length ? td : null;
       if (!upd.tracks.length) return toast("Pick exercise, nutrition or both");
     }
     const { error } = await sb.from("profiles").update(upd).eq("id", me.id);
@@ -2925,6 +2928,17 @@ function coachPlan({ title, date = today(), then }) {
     close(); then(dates); };
 }
 // Month calendar of a client's planned days: green tick done, orange planned, orange ! missed (with Follow up).
+// Training days: the weekdays a client can usually work out (1 = Monday … 7 = Sunday).
+const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const isoDow = (iso) => ((new Date(iso + "T12:00:00").getDay() + 6) % 7) + 1;
+const daysText = (td) => (td || []).slice().sort().map((d) => WD[d - 1]).join(", ");
+const onTrainingDay = (c, iso) => !c?.training_days?.length || c.training_days.includes(isoDow(iso));
+function nextTrainingDay(c, fromIso) { // the first usual day on or after fromIso
+  if (!c?.training_days?.length) return fromIso; const d = new Date(fromIso + "T12:00:00");
+  for (let k = 0; k < 7; k++) { const iso = d.toLocaleDateString("en-CA"); if (c.training_days.includes(isoDow(iso))) return iso; d.setDate(d.getDate() + 1); } return fromIso;
+}
+const dayChips = (td, attr = "data-wd") => WD.map((l, i) => `<span class="chip ${(td || []).includes(i + 1) ? "on" : ""}" ${attr}="${i + 1}" role="button" aria-pressed="${(td || []).includes(i + 1)}">${l}</span>`).join("");
+
 // Rolling six weeks: two weeks back, this week and three weeks ahead (shift with Earlier / Later).
 async function coachCalendar(el, c, anchor = today(), pick = null) {
   if (/^\d{4}-\d{2}$/.test(anchor)) anchor += "-15"; // older callers pass a month
@@ -2950,14 +2964,16 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
   const short = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-ZA", { day: "numeric", month: "short" });
   el.innerHTML = `<div class="row between"><h3 style="margin:0">${short(iso(from))} – ${short(iso(to))}</h3>
       <div class="row" style="gap:4px"><button type="button" class="small ghost" data-mo="${shift(-28)}" aria-label="Earlier weeks">‹</button><button type="button" class="small ghost" data-mo="${today()}">Today</button><button type="button" class="small ghost" data-mo="${shift(28)}" aria-label="Later weeks">›</button></div></div>
-    <p class="muted" style="margin:4px 0 8px">${past.length ? `${pastDone} of ${past.length} done so far` : "Nothing due yet"}, <b>${ahead} planned ahead</b>${missed.length ? `, <b class="warnt">${missed.length} missed</b>` : ""}.</p>
-    <div class="ccal"><div class="ccal-h">${["M", "T", "W", "T", "F", "S", "S"].map((d) => `<span>${d}</span>`).join("")}</div>
+    <p class="muted" style="margin:4px 0 6px">${past.length ? `${pastDone} of ${past.length} done so far` : "Nothing due yet"}, <b>${ahead} planned ahead</b>${missed.length ? `, <b class="warnt">${missed.length} missed</b>` : ""}.</p>
+    <div class="tdays" id="tdays">${c.training_days?.length ? `<span>Usually trains: <b>${daysText(c.training_days)}</b></span>` : `<span class="muted">Usual training days not set</span>`}
+      <button type="button" class="small ghost" id="tdEdit">${c.training_days?.length ? "Change" : "Set days"}</button></div>
+    <div class="ccal ${c.training_days?.length ? "has-td" : ""}"><div class="ccal-h">${["M", "T", "W", "T", "F", "S", "S"].map((d, i) => `<span class="${c.training_days?.includes(i + 1) ? "tdh" : ""}">${d}</span>`).join("")}</div>
       <div class="ccal-g">${days.map((d) => { const k = iso(d); const st = state(byDay[k]); const n = byDay[k]?.length || 0;
         const nm = byDay[k]?.[0]?.workouts?.name || "";
-        return `<button type="button" class="ccd ${k < today() && !n ? "past" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
+        return `<button type="button" class="ccd ${c.training_days?.length && onTrainingDay(c, k) ? "tday" : ""} ${k < today() && !n ? "past" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
           <span class="n">${d.getDate() === 1 ? d.toLocaleDateString("en-ZA", { month: "short" }) + " " : ""}${d.getDate()}</span>${st === "done" ? `<i class="mk">${ICON.check}</i>` : st === "missed" ? `<i class="mk">!</i>` : st ? `<i class="mk dot"></i>` : ""}
           ${nm ? `<span class="nm">${esc(nm)}${n > 1 ? ` +${n - 1}` : ""}</span>` : ""}</button>`; }).join("")}</div>
-      <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span></div></div>
+      <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span>${c.training_days?.length ? `<span><i class="mk tdk"></i> Usual day</span>` : ""}</div></div>
     <div id="cday"></div>
     <div class="cup"><b>Coming up (next 4 weeks)</b>${UP.map((x) => `<button type="button" class="list-item cup-item" data-goday="${x.scheduled_date}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
         <div class="muted">${x.scheduled_date === today() ? "Today" : new Date(x.scheduled_date + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "short" })}</div></div>
@@ -2967,6 +2983,7 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
     const list = byDay[k] || []; const past = k < today();
     $("#cday", el).innerHTML = `<div class="cday"><div class="row between"><b>${new Date(k + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</b>
         <button type="button" class="small" id="cdAdd">${ICON.plus} Add workout</button></div>
+      ${!onTrainingDay(c, k) && k >= today() ? `<p class="tnote">Not one of ${esc(firstName(c))}'s usual days (${daysText(c.training_days)}). You can still plan it.</p>` : ""}
       ${list.map((x) => { const miss = !x.completed_at && x.scheduled_date < today();
         return `<div class="list-item cd-item ${x.completed_at ? "done" : miss ? "missed" : "planned"}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
           <div class="muted">${x.completed_at ? `Done ${fmtTime(x.completed_at)}${x.duration_seconds ? `, ${Math.round(x.duration_seconds / 60)} min` : ""}${x.difficulty ? `, felt ${DIFF[x.difficulty - 1].toLowerCase()}` : ""}` : miss ? "Not done yet" : "Planned"}</div>
@@ -2982,7 +2999,7 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
       go("chat/" + c.id); }));
     $$("[data-rep]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.rep);
       const d = new Date(Math.max(Date.now(), new Date(x.scheduled_date + "T12:00:00"))); d.setDate(d.getDate() + 7);
-      coachPlan({ title: `Repeat "${x.workouts?.name || "workout"}"`, date: d.toLocaleDateString("en-CA"), then: async (dates) => {
+      coachPlan({ title: `Repeat "${x.workouts?.name || "workout"}"`, date: nextTrainingDay(c, d.toLocaleDateString("en-CA")), then: async (dates) => {
         const { error } = await sb.from("workout_sessions").insert(dates.map((dd) => ({ workout_id: x.workout_id, client_id: c.id, scheduled_date: dd })));
         if (!fail(error)) { toast(`Planned for ${dates.length} more ${dates.length === 1 ? "day" : "days"}. Same workout, no copies.`); coachCalendar(el, c, dates[0], dates[0]); } } }); }));
     $$("[data-mv]", el).forEach((b) => (b.onclick = () => { const x = S.find((z) => z.id === b.dataset.mv);
@@ -3011,6 +3028,15 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
     $("#adNew").onclick = () => { close(); sessionStorage.setItem("or-new-date", k); go("builder/" + c.id); };
   };
   $$("[data-mo]", el).forEach((b) => (b.onclick = () => coachCalendar(el, c, b.dataset.mo)));
+  $("#tdEdit", el).onclick = () => {
+    $("#tdays", el).innerHTML = `<div style="width:100%"><span class="muted">Days ${esc(firstName(c))} can usually work out:</span><div class="chips" id="tdc" style="margin:6px 0">${dayChips(c.training_days)}</div>
+      <div class="row" style="gap:6px"><button type="button" class="small" id="tdSave">Save days</button><button type="button" class="small ghost" id="tdCancel">Cancel</button></div></div>`;
+    $$("#tdc [data-wd]", el).forEach((ch) => (ch.onclick = () => { ch.classList.toggle("on"); ch.setAttribute("aria-pressed", ch.classList.contains("on")); }));
+    $("#tdCancel", el).onclick = () => coachCalendar(el, c, anchor, pick);
+    $("#tdSave", el).onclick = async () => { const td = $$("#tdc [data-wd].on", el).map((x) => +x.dataset.wd);
+      const { error } = await sb.from("profiles").update({ training_days: td.length ? td : null }).eq("id", c.id);
+      if (!fail(error)) { c.training_days = td.length ? td : null; toast(td.length ? `${firstName(c)} usually trains ${daysText(td)}` : "Usual days cleared"); coachCalendar(el, c, anchor, pick); } };
+  };
   $$("[data-goday]", el).forEach((b) => (b.onclick = () => { const d = b.dataset.goday; if (d < iso(from) || d > iso(to)) return coachCalendar(el, c, d, d);
     $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); el.querySelector(`[data-day="${d}"]`)?.classList.add("sel"); drawDay(d); el.querySelector("#cday").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
   $$("[data-day]", el).forEach((b) => (b.onclick = () => { $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); b.classList.add("sel"); drawDay(b.dataset.day); }));
