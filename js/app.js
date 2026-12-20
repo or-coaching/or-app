@@ -198,6 +198,13 @@ function forms(seed, { w = 400, h = 330, scale = 1 } = {}) {
     <circle class="f-ring" cx="${cx}" cy="${cy}" r="${R}" stroke-width="${26 * scale}"/>
     <circle class="f-dot" cx="${dx}" cy="${dy}" r="${dotR}"/></svg>`;
 }
+// The Or. circles as a small brand mark: thin hatched circle, sage ring and dot, all inside the box.
+function brandMark() {
+  const lines = Array.from({ length: 16 }, (_, i) => `<line x1="-40" y1="${i * 7 - 20}" x2="160" y2="${i * 7 + 40}"/>`).join("");
+  return `<svg class="forms bmark" viewBox="0 0 120 100" aria-hidden="true"><defs><clipPath id="bmk"><circle cx="46" cy="60" r="32"/></clipPath></defs>
+    <circle class="f-thin" cx="46" cy="60" r="32"/><g class="f-hatch" clip-path="url(#bmk)">${lines}</g>
+    <circle class="f-ring" cx="74" cy="42" r="30" stroke-width="9"/><circle class="f-dot" cx="28" cy="20" r="7"/></svg>`;
+}
 function heroHtml({ photo, tag, title, sub, actions = "" }) {
   return `<section class="hero">${photo ? `<img class="photo" src="${esc(photo)}" alt="">` : forms(seedOf(title))}
     ${tag ? `<span class="tag">${esc(tag)}</span>` : ""}
@@ -711,8 +718,8 @@ async function clientHome() {
       <div class="sb-badges">${strip.map((bd) => medal(bd, eng.earned.includes(bd), 44)).join("")}<div class="grow" style="min-width:0">${nextBadge ? `<b>Next badge: ${esc(nextBadge.title)}</b><div class="muted">${esc(nextBadge.desc)}</div>` : "<b>Every badge earned</b>"}</div></div>
       <p class="muted" style="margin:8px 0 0;font-size:.82rem">Best streak ${st.best} days. ${activeThisMonth} active days this month${nextReward ? `. Bonus video at ${nextReward} days` : ""}.</p></a>`;
   render(`<div id="resumeBox"></div>
-    <h1 style="margin-bottom:2px">${h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening"}, ${esc(first)}</h1>
-    <p class="muted" style="margin:0 0 12px">${new Date().toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</p>
+    <div class="hello"><div><h1 style="margin-bottom:2px">${h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening"}, ${esc(first)}</h1>
+      <p class="muted" style="margin:0">${new Date().toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</p></div>${brandMark()}</div>
     ${clearanceBanner()}
     <div class="daily">${checkinCard(eng.checkins.find((c) => c.checkin_date === today() && c.energy != null))}${habitsCard(habits)}</div>
     ${trainBlock}

@@ -941,3 +941,10 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .build-item.selectable::before { content: ""; position: absolute; top: 12px; right: 12px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid rgba(255,255,255,.5); }
 .build-item.selectable.picked { outline: 2px solid #9CB59A; outline-offset: -2px; }
 .build-item.selectable.picked::before { background: #9CB59A; border-color: #9CB59A; box-shadow: inset 0 0 0 4px #2A2F2B; }
+
+/* Or. circles beside the greeting (v37) */
+.hello { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; }
+.hello > div { min-width: 0; }
+.forms.bmark { position: static; flex: none; width: 104px; height: 88px; }
+.forms.bmark .f-ring { opacity: .8; }
+.forms.bmark .f-thin { opacity: .3; } .forms.bmark .f-hatch line { opacity: .22; }
