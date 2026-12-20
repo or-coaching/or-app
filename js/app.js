@@ -2002,7 +2002,7 @@ async function coachData() {
     sb.from("water_logs").select("client_id, log_date, ml").gte("log_date", daysAgoIso(6)),
   ]);
   const [{ data: sess }, { data: hab }, { data: hlogs }] = await Promise.all([
-    sb.from("workout_sessions").select("client_id, scheduled_date, completed_at").gte("scheduled_date", since).lte("scheduled_date", today()),
+    sb.from("workout_sessions").select("client_id, scheduled_date, completed_at, workouts(name)").gte("scheduled_date", since).lte("scheduled_date", (() => { const d = new Date(); d.setDate(d.getDate() + 13); return d.toLocaleDateString("en-CA"); })()),
     sb.from("habits").select("id, client_id, created_at").eq("active", true),
     sb.from("habit_logs").select("habit_id, client_id, log_date").gte("log_date", daysAgoIso(13)),
   ]);
@@ -2017,10 +2017,12 @@ async function coachData() {
     const avg = (k) => (last7.length ? +(last7.reduce((sum, x) => sum + x[k], 0) / last7.length).toFixed(1) : null);
     const w0 = M[0], w1 = M[M.length - 1];
     // compliance: planned workouts that were due in the last 4 weeks (today counts once it's done) vs done
-    const due = own(sess).filter((x) => x.completed_at || x.scheduled_date < today()), doneN = due.filter((x) => x.completed_at).length;
+    const nextUp = own(sess).filter((x) => !x.completed_at && x.scheduled_date >= today()).sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))[0] || null;
+    const due = own(sess).filter((x) => x.scheduled_date <= today() && (x.completed_at || x.scheduled_date < today())), doneN = due.filter((x) => x.completed_at).length;
     const HB = own(hab), HL = new Set(own(hlogs).map((l) => `${l.habit_id}|${l.log_date}`)); let hDue = 0, hHit = 0;
     HB.forEach((h) => Array.from({ length: 14 }, (_, k) => daysAgoIso(k)).forEach((d) => { if (d >= h.created_at.slice(0, 10) && d < today()) { hDue++; if (HL.has(`${h.id}|${d}`)) hHit++; } }));
     return {
+      nextUp,
       comp: due.length ? { done: doneN, due: due.length, pct: Math.round((doneN / due.length) * 100) } : null,
       habitPct: hDue ? Math.round((hHit / hDue) * 100) : null,
       c, seen, quiet: seen ? daysBetween(seen) : null,
@@ -2182,7 +2184,7 @@ async function trainerClients() {
     const q = $("#cq").value.toLowerCase();
     const list = rows.filter((r) => r.c.full_name.toLowerCase().includes(q) && (f === "all" || (f === "att" ? attention(r).some(([sv]) => sv >= 2) : f === "low" ? r.comp && r.comp.pct < 50 : f === "quiet" ? r.quiet == null || r.quiet >= 5 : r.c.plan === f)));
     $("#cl").innerHTML = list.map((r) => `<a class="list-item" href="#/client/${r.c.id}">${avatar(r.c)}
-      <div class="grow"><b>${esc(r.c.full_name)}</b> ${tags(r)}<div class="muted">${esc(r.c.goal || "No goal set")}</div></div>
+      <div class="grow"><b>${esc(r.c.full_name)}</b> ${tags(r)}<div class="muted">${r.nextUp ? `Next: ${esc(r.nextUp.workouts?.name || "workout")}, ${r.nextUp.scheduled_date === today() ? "today" : fmtDate(r.nextUp.scheduled_date)}` : "Nothing planned in the next 2 weeks"}</div></div>
       <span class="muted" style="text-align:right">${compChip(r)}<br>${r.quiet == null ? "Not active yet" : r.quiet === 0 ? "Active today" : `Active ${r.quiet}d ago`}</span></a>`).join("")
       || `<div class="empty">${rows.length ? "No clients match." : "No clients yet. Share your link below. New sign-ups appear here for you to accept."}</div>`;
     hydrateAvatars($("#cl"));
@@ -2917,12 +2919,14 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
   const first = new Date(month + "-01T12:00:00"); const y = first.getFullYear(), m = first.getMonth();
   const from = new Date(y, m, 1 - ((first.getDay() + 6) % 7)), to = new Date(from); to.setDate(to.getDate() + 41);
   const iso = (d) => d.toLocaleDateString("en-CA");
-  const [{ data: ss }, { data: ws }, { data: tpls }] = await Promise.all([
+  const in14 = (() => { const d = new Date(); d.setDate(d.getDate() + 13); return iso(d); })();
+  const [{ data: ss }, { data: ws }, { data: tpls }, { data: up }] = await Promise.all([
     sb.from("workout_sessions").select("*, workouts(name)").eq("client_id", c.id).gte("scheduled_date", iso(from)).lte("scheduled_date", iso(to)).order("scheduled_date"),
     sb.from("workouts").select("id, name, template_id, workout_items(count)").eq("client_id", c.id).order("name"),
     sb.from("workout_templates").select("*").order("name"),
+    sb.from("workout_sessions").select("id, scheduled_date, completed_at, workouts(name)").eq("client_id", c.id).gte("scheduled_date", today()).lte("scheduled_date", in14).order("scheduled_date"),
   ]);
-  const S = ss || [], W = ws || [], T = tpls || [];
+  const S = ss || [], W = ws || [], T = tpls || [], UP = up || [];
   const byDay = {}; S.forEach((x) => (byDay[x.scheduled_date] ||= []).push(x));
   const state = (list) => !list?.length ? "" : list.every((x) => x.completed_at) ? "done" : list.some((x) => !x.completed_at && x.scheduled_date < today()) ? "missed" : "planned";
   const sel = pick || (month === today().slice(0, 7) ? today() : null);
@@ -2938,7 +2942,11 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
         return `<button type="button" class="ccd ${d.getMonth() !== m ? "out" : ""} ${k === today() ? "today" : ""} ${k === sel ? "sel" : ""} ${st}" data-day="${k}" aria-label="${d.toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}${n ? `, ${n} ${n === 1 ? "workout" : "workouts"}, ${st}` : ""}">
           <span class="n">${d.getDate()}</span>${st === "done" ? `<i class="mk">${ICON.check}</i>` : st === "missed" ? `<i class="mk">!</i>` : st ? `<i class="mk dot"></i>` : ""}</button>`; }).join("")}</div>
       <div class="ccal-key"><span><i class="mk done">${ICON.check}</i> Done</span><span><i class="mk planned dot"></i> Planned</span><span><i class="mk missed">!</i> Missed</span></div></div>
-    <div id="cday"></div>`;
+    <div id="cday"></div>
+    <div class="cup"><b>Coming up (next 2 weeks)</b>${UP.map((x) => `<button type="button" class="list-item cup-item" data-goday="${x.scheduled_date}"><div class="grow"><b>${esc(x.workouts?.name || "Workout")}</b>
+        <div class="muted">${x.scheduled_date === today() ? "Today" : new Date(x.scheduled_date + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "short" })}</div></div>
+        ${x.completed_at ? `<span class="chip good">${ICON.check} Done</span>` : `<span class="chip amber">Planned</span>`}</button>`).join("")
+      || `<p class="muted" style="margin:4px 0 0">Nothing planned for the next 2 weeks. Tap a day above, then Add workout.</p>`}</div>`;
   const drawDay = (k) => {
     const list = byDay[k] || []; const past = k < today();
     $("#cday", el).innerHTML = `<div class="cday"><div class="row between"><b>${new Date(k + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long" })}</b>
@@ -2987,6 +2995,8 @@ async function coachCalendar(el, c, month = today().slice(0, 7), pick = null) {
     $("#adNew").onclick = () => { close(); sessionStorage.setItem("or-new-date", k); go("builder/" + c.id); };
   };
   $$("[data-mo]", el).forEach((b) => (b.onclick = () => coachCalendar(el, c, b.dataset.mo)));
+  $$("[data-goday]", el).forEach((b) => (b.onclick = () => { const d = b.dataset.goday; if (d.slice(0, 7) !== month) return coachCalendar(el, c, d.slice(0, 7), d);
+    $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); el.querySelector(`[data-day="${d}"]`)?.classList.add("sel"); drawDay(d); el.querySelector("#cday").scrollIntoView({ block: "nearest", behavior: "smooth" }); }));
   $$("[data-day]", el).forEach((b) => (b.onclick = () => { $$(".ccd.sel", el).forEach((x) => x.classList.remove("sel")); b.classList.add("sel"); drawDay(b.dataset.day); }));
   if (sel) drawDay(sel); else if (missed.length) drawDay(missed[missed.length - 1].scheduled_date);
 }

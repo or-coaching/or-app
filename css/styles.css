@@ -779,3 +779,6 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .chip.comp.amber { background: rgba(232,161,59,.16); color: #F0BC6B; border-color: rgba(232,161,59,.4); }
 .chip.comp.bad { background: rgba(224,96,80,.16); color: #F09A8E; border-color: rgba(224,96,80,.4); }
 .habit { justify-content: flex-start; } .habit .grow { flex: 1; text-align: left; }
+.cup { margin-top: 12px; border-top: 1px solid var(--line, #2c342e); padding-top: 10px; }
+.cup-item { width: 100%; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line, #2c342e); color: inherit; font: inherit; cursor: pointer; }
+.chip.amber { background: rgba(232,161,59,.16); color: #F0BC6B; border-color: rgba(232,161,59,.4); }
