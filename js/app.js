@@ -3014,8 +3014,8 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
     document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="adSheet" role="dialog" aria-label="Add a workout"><div class="picker-box">
       <div class="row between"><h2 style="margin:0">Add to ${fmtDate(k)}</h2><button type="button" class="small" id="adX">Cancel</button></div>
       <label for="adW">Repeat</label><select id="adW">${[1, 2, 3, 4, 6, 8, 12].map((n) => `<option value="${n}">${n === 1 ? "Just this day" : `Same day every week for ${n} weeks`}</option>`).join("")}</select>
-      ${W.length ? `<div class="sec"><h2>In ${esc(firstName(c))}'s folder</h2></div>${W.map((w) => `<button type="button" class="list-item sl-item" data-aw="${w.id}"><div class="grow"><b>${esc(w.name)}</b><div class="muted">${w.workout_items?.[0]?.count || 0} exercises</div></div></button>`).join("")}` : ""}
-      ${T.length ? `<div class="sec"><h2>From your General library</h2></div>${T.map((t) => `<button type="button" class="list-item sl-item" data-at="${t.id}"><div class="grow"><b>${esc(t.name)}</b><div class="muted">${(t.items || []).length} exercises${W.some((w) => w.template_id === t.id) ? `, ${esc(firstName(c))} already has it` : ""}</div></div></button>`).join("")}` : ""}
+      <div class="sec"><h2>General library</h2></div>
+      ${T.length ? T.map((t) => `<button type="button" class="list-item sl-item" data-at="${t.id}"><div class="grow"><b>${esc(t.name)}</b><div class="muted">${(t.items || []).length} exercises</div></div></button>`).join("") : `<p class="muted">Your General library is empty. Build a new workout below, or save one to the General library from ${esc(firstName(c))}'s folder.</p>`}
       <button type="button" class="block secondary" id="adNew" style="margin-top:10px">${ICON.plus} Build a new workout for this day</button></div></div>`);
     const close = () => $("#adSheet")?.remove(); $("#adX").onclick = close;
     const datesFor = () => Array.from({ length: +$("#adW").value }, (_, n) => { const d = new Date(k + "T12:00:00"); d.setDate(d.getDate() + 7 * n); return d.toLocaleDateString("en-CA"); });
