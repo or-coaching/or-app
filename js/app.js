@@ -275,7 +275,10 @@ function bindPay() {
   }));
 }
 function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }
-function num(v) { return v === "" || v == null ? null : Number(v); }
+function num(v) { // reads "7,5" (decimal comma), "60s" or "10 reps"; anything unreadable is treated as empty
+  if (v === "" || v == null) return null; if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const m = String(v).replace(",", ".").match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : null;
+}
 function fail(error) {
   if (!error) return false; console.error(error);
   const m = `${error.message || ""}`;
@@ -979,9 +982,9 @@ async function passesView() {
 
 function weighInForm(el, after) {
   el.innerHTML = `<form class="card"><h2>Weigh-in</h2>
-    <div class="grid3"><div><label>Weight (kg)</label><input name="w" type="number" step="0.1" inputmode="decimal"></div>
-    <div><label>Waist (cm)</label><input name="waist" type="number" step="0.1" inputmode="decimal"></div>
-    <div><label>Body fat %</label><input name="bf" type="number" step="0.1" inputmode="decimal"></div></div>
+    <div class="grid3"><div><label>Weight (kg)</label><input name="w" type="text" inputmode="decimal" autocomplete="off"></div>
+    <div><label>Waist (cm)</label><input name="waist" type="text" inputmode="decimal" autocomplete="off"></div>
+    <div><label>Body fat %</label><input name="bf" type="text" inputmode="decimal" autocomplete="off"></div></div>
     <label>Date</label><input name="d" type="date" value="${today()}">
     <button class="block" style="margin-top:12px">Save</button></form>`;
   el.querySelector("form").onsubmit = async (e) => {
@@ -996,7 +999,7 @@ function activityForm(el, after) {
   el.innerHTML = `<form class="card act-form"><h3 style="margin-top:0">Log an activity</h3>
     <label>Type</label><select name="t">${ACTIVITY_TYPES.map((t) => `<option>${t}</option>`).join("")}</select>
     <div class="grid2"><div><label>Minutes</label><input name="m" type="number" inputmode="numeric" required></div>
-    <div><label>Distance (km)</label><input name="km" type="number" step="0.1" inputmode="decimal"></div></div>
+    <div><label>Distance (km)</label><input name="km" type="text" inputmode="decimal" autocomplete="off"></div></div>
     <label>Date</label><input name="d" type="date" value="${today()}">
     <label>Notes</label><input name="n" placeholder="Optional">
     <button class="block" style="margin-top:12px">Save</button></form>`;
@@ -1333,7 +1336,7 @@ async function sessionView(id, startAt) {
       return `<div class="srow ${dl ? "done" : ""} ${dl?.id === "queued" ? "queued" : ""}" data-set="${i + 1}" data-log="${dl?.id || ""}">
         <span class="sn">${i + 1}</span>
         <span class="sprev">${prev ? setLabel(prev) : "–"}</span>
-        <input type="number" inputmode="decimal" step="0.5" min="0" data-f="weight_kg" value="${kg}" aria-label="Set ${i + 1} kilograms" placeholder="kg">
+        <input type="text" inputmode="decimal" autocomplete="off" data-f="weight_kg" value="${kg}" aria-label="Set ${i + 1} kilograms" placeholder="kg">
         <input type="number" inputmode="numeric" min="0" data-f="${timed ? "seconds" : "reps"}" value="${reps}" aria-label="Set ${i + 1} ${timed ? "seconds" : "reps"}" placeholder="${timed ? "sec" : "reps"}">
         ${timed && !dl ? `<button type="button" class="small secondary" data-work="${i + 1}" aria-label="Start ${it.target_seconds} second timer">${it.target_seconds || 30}s</button>` : ""}
         <button type="button" class="sdone" data-done="${i + 1}" aria-pressed="${!!dl}" aria-label="${dl ? "Set done" : "Mark set done"}">${ICON.check}</button></div>`;
@@ -2385,7 +2388,7 @@ async function trainerDash() {
     r.s7 >= 4 ? [r, `Active on ${r.s7} of the last 7 days`] : null,
     r.wChange != null && r.wChange < 0 && String(r.c.goal || "").match(/lose|kg|weight/i) ? [r, `Down ${-r.wChange} kg in ${r.wWeeks} ${r.wWeeks === 1 ? "week" : "weeks"}`] : null,
   ].filter(Boolean));
-  const drafts = listDrafts().filter((d) => draftHref(d));
+  await loadRemoteDrafts().catch(() => {}); const drafts = listDrafts().filter((d) => draftHref(d));
   const lwEnd = (() => { const d = new Date(weekStart() + "T12:00:00"); d.setDate(d.getDate() - 1); return d.toLocaleDateString("en-CA"); })();
   const lwStart = (() => { const d = new Date(lwEnd + "T12:00:00"); d.setDate(d.getDate() - 6); return d.toLocaleDateString("en-CA"); })();
   const { data: lw } = await sb.from("workout_sessions").select("client_id, scheduled_date, completed_at").eq("trainer_id", me.id).gte("scheduled_date", lwStart).lte("scheduled_date", lwEnd);
@@ -2884,16 +2887,16 @@ async function builder({ kind, id, clientId }) {
     const fields = g ? FIELDS.filter(([k]) => k !== "target_sets" && k !== "rest_seconds") : FIELDS;
     return `<div class="card build-item ${g ? `in-g ${g.pos === 0 ? "g-first" : ""} ${g.pos === g.size - 1 ? "g-last" : ""}` : ""}" data-i="${i}">
       ${g && g.pos === 0 ? `<div class="g-head"><b>${ICON.link} ${g.name}</b><span class="muted">Done back to back, then rest</span>
-        <div class="grid3"><div><label>Rounds</label><input data-gk="rounds" data-g="${it.group_key}" type="number" inputmode="numeric" min="1" value="${g.rounds}" aria-label="Rounds"></div>
-        <div><label>Each exercise (s)</label><input data-gk="secs" data-g="${it.group_key}" type="number" inputmode="numeric" min="0" placeholder="or reps" value="${(() => { const m = items.filter((x) => x.group_key === it.group_key); const v = m[0]?.target_seconds; return v && m.every((x) => x.target_seconds === v && !x.target_reps) ? v : ""; })()}" aria-label="Seconds for each exercise"></div>
-        <div><label>Rest after round (s)</label><input data-gk="rest" data-g="${it.group_key}" type="number" inputmode="numeric" min="0" value="${g.rest}" aria-label="Rest after each round in seconds"></div></div>
+        <div class="grid3"><div><label>Rounds</label><input data-gk="rounds" data-g="${it.group_key}" type="text" inputmode="numeric" autocomplete="off" value="${g.rounds}" aria-label="Rounds"></div>
+        <div><label>Each exercise (s)</label><input data-gk="secs" data-g="${it.group_key}" type="text" inputmode="numeric" autocomplete="off" placeholder="or reps" value="${(() => { const m = items.filter((x) => x.group_key === it.group_key); const v = m[0]?.target_seconds; return v && m.every((x) => x.target_seconds === v && !x.target_reps) ? v : ""; })()}" aria-label="Seconds for each exercise"></div>
+        <div><label>Rest after round (s)</label><input data-gk="rest" data-g="${it.group_key}" type="text" inputmode="numeric" autocomplete="off" value="${g.rest}" aria-label="Rest after each round in seconds"></div></div>
         <p class="muted" style="margin:6px 0 0;font-size:.8rem">Set a time to make every exercise timed (e.g. 60 for 1 minute), or leave it empty and set reps per exercise.</p></div>` : ""}
       <div class="row" style="gap:10px;align-items:center">
         <button type="button" class="drag" aria-label="Drag to reorder ${esc(ex.name)}. Arrow keys move it.">${ICON.grip}</button>
         <span class="thumb">${mv ? moveSvg(mv, { label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
         <div class="grow"><b>${n}. ${esc(ex.name)}</b><div class="muted">${esc([...new Set([catOf(ex), ex.muscle_group].filter(Boolean))].join(", "))}${need.length ? `, <span style="color:var(--warn)">needs ${esc(need.join(", "))}</span>` : ""}</div></div></div>
       ${owned && need.length ? swapHtml(swapSuggestions(ex, lib, owned)) : ""}
-      <div class="${g ? "grid3" : "grid5"}">${fields.map(([k, l, m]) => `<div><label>${l}</label><input data-k="${k}" type="number" inputmode="${m}" step="any" min="0" value="${it[k] ?? ""}" aria-label="${l}"></div>`).join("")}</div>
+      <div class="${g ? "grid3" : "grid5"}">${fields.map(([k, l, m]) => `<div><label>${l}</label><input data-k="${k}" type="text" inputmode="${m}" autocomplete="off" value="${it[k] ?? ""}" aria-label="${l}"></div>`).join("")}</div>
       ${it.id && cNotes[it.id] ? `<p class="fb-note client-said"><b>${esc(who)} said:</b> "${esc(cNotes[it.id])}"</p>` : ""}
       <label>Note for this exercise</label><input data-k="notes" value="${esc(it.notes)}" placeholder="e.g. Slow on the way down">
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button type="button" class="small secondary" data-rep="${i}">Replace</button><button type="button" class="small ghost" data-rm="${i}">Remove</button>
@@ -3012,7 +3015,7 @@ async function builder({ kind, id, clientId }) {
       <p class="muted" id="sum" style="margin:8px 0 0"></p></div>
     <p class="muted" style="margin:4px 0 0">Drag ${ICON.grip.replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} to reorder, including between sections. For exercises done back to back with a rest after each round, tap <b>Add a circuit</b> in a section.</p>
     <div id="sections"></div>
-    <div class="card build-bar"><button class="block" id="save">${isTpl ? (w ? "Save changes" : "Save to my workouts") : `Save ${esc(who)}'s workout`}</button>
+    <div class="card build-bar"><button type="button" class="block ghost" id="saveDraft" style="margin-bottom:8px">Save draft (finish later)</button><button class="block" id="save">${isTpl ? (w ? "Save changes" : "Save to my workouts") : `Save ${esc(who)}'s workout`}</button>
       <div class="grid2" style="margin-top:10px"><button type="button" class="secondary" id="saveNew">${isTpl ? (w ? "Save as a new workout" : "Save and assign") : "Also save to my workouts"}</button>
       ${w ? `<button type="button" class="danger" id="del">Delete</button>` : `<button type="button" class="ghost" onclick="location.hash='${back}'">Cancel</button>`}</div></div></form>`);
   // ---------- folder choice
@@ -3040,13 +3043,19 @@ async function builder({ kind, id, clientId }) {
     kind: isTpl ? "t" : "c", wid: id || null, clientId: clientId || null }; };
   const original = JSON.stringify({ name: w?.name || "", notes: w?.notes || "", items: items.map(stripItem) });
   // written straight away (it's tiny), so even leaving mid-word keeps everything
+  let remoteT = null;
+  const pushRemote = (s2) => sb.from("workout_drafts").upsert({ trainer_id: me.id, key: dKey, data: s2, updated_at: new Date().toISOString() }, { onConflict: "trainer_id,key" }).then(() => {}, () => {});
   const saveDraftSoon = () => { if (!$("#wf")) return; try {
-    const s2 = snapshot(); if (JSON.stringify({ name: s2.name, notes: s2.notes || "", items: s2.items.map(stripItem) }) === original) return localStorage.removeItem(dKey);
-    localStorage.setItem(dKey, JSON.stringify(s2)); } catch {} };
-  const clearDraft = () => { builderDraft = null; builderDraftKey = null; try { localStorage.removeItem(dKey); } catch {} };
+    const s2 = snapshot(); if (JSON.stringify({ name: s2.name, notes: s2.notes || "", items: s2.items.map(stripItem) }) === original) { localStorage.removeItem(dKey); return; }
+    localStorage.setItem(dKey, JSON.stringify(s2)); clearTimeout(remoteT); remoteT = setTimeout(() => pushRemote(s2), 2500); } catch {} };
+  const clearDraft = () => { builderDraft = null; builderDraftKey = null; clearTimeout(remoteT); try { localStorage.removeItem(dKey); } catch {} sb.from("workout_drafts").delete().eq("key", dKey).then(() => {}, () => {}); };
   builderDraft = saveDraftSoon; builderDraftKey = dKey;
+  $("#saveDraft").onclick = async () => { const s2 = snapshot(); try { localStorage.setItem(dKey, JSON.stringify(s2)); } catch {} clearTimeout(remoteT);
+    const { error } = await sb.from("workout_drafts").upsert({ trainer_id: me.id, key: dKey, data: s2, updated_at: new Date().toISOString() }, { onConflict: "trainer_id,key" });
+    toast(error ? "Draft saved on this phone. Continue it from Workouts → Still editing." : "Draft saved. Continue it any time from Workouts → Still editing, on any device."); };
   $("#wf").addEventListener("input", saveDraftSoon); $("#wf").addEventListener("change", saveDraftSoon);
   let draft = null; try { draft = JSON.parse(localStorage.getItem(dKey) || "null"); } catch {}
+  { const { data: rd } = await sb.from("workout_drafts").select("data").eq("key", dKey).maybeSingle?.() ?? { data: null }; if (rd?.data?.items && (!draft || (rd.data.at || 0) > (draft.at || 0))) draft = rd.data; } // a newer copy kept online
   if (draft && draft.items) {
     const when = new Date(draft.at).toLocaleString("en-ZA", { weekday: "short", hour: "2-digit", minute: "2-digit" });
     $("#draftBar").innerHTML = `<div class="card nudge draft"><b>Unsaved changes from ${esc(when)}</b><p class="muted" style="margin:2px 0 8px">${esc(draft.name || "Untitled workout")}, ${draft.items.length} ${draft.items.length === 1 ? "exercise" : "exercises"}.</p>
@@ -3058,7 +3067,7 @@ async function builder({ kind, id, clientId }) {
     $("#drNo").onclick = () => { clearDraft(); builderDraft = saveDraftSoon; builderDraftKey = dKey; $("#draftBar").innerHTML = ""; };
   }
   draw();
-  if (draft?.items && sessionStorage.getItem("or-draft-auto") === dKey) $("#drUse").click();
+  if (draft?.items && sessionStorage.getItem("or-draft-auto") === dKey) $("#drUse")?.click();
   sessionStorage.removeItem("or-draft-auto");
 
   $("#tpl")?.addEventListener("change", (e) => {
@@ -3072,20 +3081,12 @@ async function builder({ kind, id, clientId }) {
     const f = $("#wf"); $$("#wf .bad").forEach((x) => x.classList.remove("bad"));
     const stop = (el, msg) => { el?.classList.add("bad"); el?.scrollIntoView({ block: "center", behavior: "smooth" }); el?.focus?.({ preventScroll: true }); toast(msg); return false; };
     if (!f.name.value.trim()) return stop(f.name, "Give the workout a name at the top. Your exercises are still here.");
-    if (!items.length) return stop($("#sections [data-add]"), "Add at least one exercise, then save.");
-    const WHOLE = { target_sets: "Sets", target_reps: "Reps", target_seconds: "Secs", rest_seconds: "Rest" };
-    const list = ordered();
-    for (let n = 0; n < list.length; n++) {
-      const it = list[n]; const i = items.indexOf(it); const card = $(`#sections .build-item[data-i="${i}"]`);
-      for (const [k, label] of Object.entries(WHOLE)) {
-        const v = it[k]; if (v == null) continue;
-        if (!Number.isFinite(v) || v < 0 || !Number.isInteger(v)) return stop(card?.querySelector(`[data-k="${k}"]`) || card, `Exercise ${n + 1} (${exOf(it).name}): ${label} must be a whole number, like 10.`);
-      }
-      const kg = it.target_weight_kg; if (kg != null && (!Number.isFinite(kg) || kg < 0 || kg > 500)) return stop(card?.querySelector('[data-k="target_weight_kg"]') || card, `Exercise ${n + 1} (${exOf(it).name}): check the kg.`);
-    }
-    // a box the phone could not read (e.g. "10-12" typed into a number box)
-    const unread = $$("#sections input[type=number]").find((x) => x.validity.badInput);
-    if (unread) return stop(unread, "One number box has something it can't read. Use a single number, e.g. 10, and put ranges like 8-12 in the exercise note.");
+    if (!items.length) return stop($("#sections [data-add]"), "This workout has no exercises yet. Tap Add exercise or Add a circuit in any section, then save. Your name and notes are kept as a draft.");
+    // numbers never block a save: whole numbers are rounded, kg allows decimals (7,5 or 7.5), anything odd is left empty
+    const WHOLE = ["target_sets", "target_reps", "target_seconds", "rest_seconds"]; let fixed = 0;
+    items.forEach((it) => { WHOLE.forEach((k) => { const v = num(it[k]); const w = v == null || v < 0 ? null : Math.round(v); if (w !== it[k]) { if (it[k] != null && it[k] !== "") fixed++; it[k] = w; } });
+      const kg = num(it.target_weight_kg); const k2 = kg == null || kg < 0 || kg > 500 ? null : kg; if (k2 !== it.target_weight_kg) { if (it.target_weight_kg != null && it.target_weight_kg !== "") fixed++; it.target_weight_kg = k2; } });
+    if (fixed) toast(`Tidied ${fixed} ${fixed === 1 ? "number" : "numbers"} (rounded or cleared). Saving now.`);
     return true;
   };
   const saveTemplate = async (name, existingId) => {
@@ -3476,9 +3477,12 @@ async function coachCalendar(el, c, anchor = today(), pick = null) {
 async function saveClientCopy(t, clientId) { const ws = await assignTemplate({ ...t, id: t.id || null }, clientId, null, 1, false, { reuse: false }); return ws[0] || null; }
 let builderDraft = null, builderDraftKey = null;
 // Workouts being built but not saved yet (kept on this device, every change, until saved or discarded)
+let remoteDrafts = [];
+async function loadRemoteDrafts() { const { data } = await sb.from("workout_drafts").select("key, data").eq("trainer_id", me.id); remoteDrafts = (data || []).filter((r) => r.data?.items).map((r) => ({ key: r.key, ...r.data })); return remoteDrafts; }
 function listDrafts() {
   const pre = `or-draft-${me.id}-`; const out = [];
   try { Object.keys(localStorage).filter((k) => k.startsWith(pre)).forEach((k) => { try { const d = JSON.parse(localStorage.getItem(k)); if (d?.items) out.push({ key: k, ...d }); } catch {} }); } catch {}
+  remoteDrafts.forEach((r) => { const l = out.find((x) => x.key === r.key); if (!l) out.push(r); else if ((r.at || 0) > (l.at || 0)) Object.assign(l, r); });
   return out.sort((a, b) => (b.at || 0) - (a.at || 0));
 }
 function draftHref(d) {
@@ -3496,7 +3500,8 @@ function draftsCard(drafts, names = {}) {
 }
 function bindDrafts(drafts, onChange) {
   $$("[data-drgo]").forEach((b) => (b.onclick = () => { const d = drafts.find((x) => x.key === b.dataset.drgo); if (!d) return; sessionStorage.setItem("or-draft-auto", d.key); location.hash = draftHref(d); }));
-  $$("[data-drx]").forEach((b) => (b.onclick = () => { if (!confirm("Discard this draft? The unsaved changes will be lost.")) return; try { localStorage.removeItem(b.dataset.drx); } catch {} toast("Draft discarded"); onChange?.(); }));
+  $$("[data-drx]").forEach((b) => (b.onclick = async () => { if (!confirm("Discard this draft? The unsaved changes will be lost.")) return; try { localStorage.removeItem(b.dataset.drx); } catch {}
+    await sb.from("workout_drafts").delete().eq("key", b.dataset.drx); remoteDrafts = remoteDrafts.filter((x) => x.key !== b.dataset.drx); toast("Draft discarded"); onChange?.(); }));
 }
 function folderOptions(folders, selected = "", clients = []) {
   return `<option value="" selected>General library</option>
@@ -3539,7 +3544,7 @@ async function workoutLibrary(view = "home", arg = null) {
   const sortKey = localStorage.getItem("or-wsort") || "name";
   const wkEnd = (() => { const d = new Date(); d.setDate(d.getDate() + 6); return d.toLocaleDateString("en-CA"); })();
 
-  const drafts = listDrafts(); const names = Object.fromEntries(C.map((cl) => [cl.id, firstName(cl)]));
+  await loadRemoteDrafts().catch(() => {}); const drafts = listDrafts(); const names = Object.fromEntries(C.map((cl) => [cl.id, firstName(cl)]));
   render(view === "home" ? `<div class="row between"><h1>Workouts</h1><button class="small" id="wNew">${ICON.plus} Create workout</button></div>
       ${draftsCard(drafts, names)}
       <p class="muted" style="margin:-4px 0 10px">Build each workout once, then tap <b>Assign</b> to give it to a client on the days you choose. Each client's own workouts are on their page.</p>

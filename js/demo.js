@@ -34,7 +34,7 @@ function seed() {
       { id: PENDING, full_name: "Sipho Dlamini", email: "sipho@demo", role: "client", trainer_id: null, equipment: [], tracks: ["exercise"],
         plan: "free", popia_consent_at: at(-1), created_at: at(-1), referral_code: "SIPHO001", referred_by: CLIENT },
     ],
-    exercises: [], workouts: [], workout_items: [], set_logs: [], workout_sessions: [], habits: [], habit_logs: [], activities: [], body_metrics: [],
+    exercises: [], workouts: [], workout_items: [], set_logs: [], workout_sessions: [], habits: [], habit_logs: [], workout_drafts: [], activities: [], body_metrics: [],
     food_logs: [], custom_foods: [], messages: [], challenge_completions: [], checkins: [], progress_photos: [],
     health_screens: [], coach_notes: [], workout_templates: [], water_logs: [], item_notes: [], workout_folders: [], exercise_groups: [], exercise_group_members: [], message_reactions: [],
   };
@@ -195,6 +195,7 @@ class Query {
   order(c, o = {}) { this.ord = [c, o.ascending !== false, o.nullsFirst]; return this; }
   limit(k) { this.lim = k; return this; }
   single() { this.one = true; return this; }
+  maybeSingle() { this.one = true; this.maybe = true; return this; }
   then(res, rej) { return Promise.resolve().then(() => { try { return this.run(); } catch (e) { return { data: null, error: e }; } }).then(res, rej); }
   run() {
     const T = db[this.t] || (db[this.t] = []);

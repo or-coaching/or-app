@@ -974,3 +974,18 @@ update public.workout_sessions
    set planned_date = scheduled_date, scheduled_date = (completed_at at time zone 'Africa/Johannesburg')::date
  where completed_at is not null and planned_date is null
    and scheduled_date <> (completed_at at time zone 'Africa/Johannesburg')::date;
+
+-- =====================================================================
+-- WORKOUT DRAFTS: unsaved workouts kept online as well as on the phone, so nothing is lost
+-- (switching phone, Safari clearing storage, a failed save). Only the coach who wrote it sees it.
+-- =====================================================================
+create table if not exists public.workout_drafts (
+  trainer_id uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  key        text not null check (length(key) <= 200),
+  data       jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (trainer_id, key)
+);
+alter table public.workout_drafts enable row level security;
+drop policy if exists "coach owns drafts" on public.workout_drafts;
+create policy "coach owns drafts" on public.workout_drafts for all using (trainer_id = auth.uid()) with check (trainer_id = auth.uid());
