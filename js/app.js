@@ -206,6 +206,8 @@ function heroHtml({ photo, tag, title, sub, actions = "" }) {
 // Five weeks, Monday first, ending this week. Days with any training light up.
 // Two weeks back, this week and three weeks ahead. Green = active day, with a tick when a planned workout was done;
 // orange dot = a workout planned by your coach; ! = planned and missed. Tap a planned day to open it.
+// Two-up tappable blocks for quick actions
+const qtile = (href, ico, title, sub, cls = "") => `<a class="card qtile ${cls}" href="${href}"><span class="qi">${ICON[ico] || ""}</span><b>${esc(title)}</b><span class="muted">${sub}</span></a>`;
 // The client's calendar card (home and Train): active days this month, planned, done and missed workouts.
 function calendarCard(activeDays, sessions, link = true) {
   const monthStart = today().slice(0, 8) + "01", goal = 20; const n = new Set(activeDays.filter((d) => d >= monthStart)).size;
@@ -494,7 +496,7 @@ async function route() {
   }
 
   tabs([["home", "home", "Today"], ...(tracksEx() ? [["workouts", "train", "Train"]] : []), ...(tracksNut() ? [["food", "food", "Food"]] : []),
-    ["library", "library", "Library"], ...(me.role === "trainer" ? [["me", "settings", "Profile"]] : [["chat", "chat", "Coach", badge]])], true);
+    ["library", "library", "Library"], ...(me.role === "trainer" ? [["me", "settings", "Profile"]] : [["chat", "chat", "Coach", badge]])]);
   const views = { home: clientHome, food: () => foodView(a), log: () => logView(a), passes: passesView,
     roulette: rouletteView, badges: badgesView, recipe: () => recipeView(a), photos: () => photosView(), water: waterView, workouts: clientWorkouts, workout: () => workoutView(a), session: () => sessionView(a, b), progress: () => progressView(me.id),
     library: clientLibrary, ex: () => clientExercise(a), chat: () => chatView(me.id), me: profileView };
@@ -655,7 +657,7 @@ async function clientHome() {
   const actMins = eng.acts.filter((a) => a.activity_date > weekAgo).reduce((s, a) => s + (a.minutes || 0), 0);
   const ws = eng.metrics.filter((m) => m.weight_kg); const w = ws[ws.length - 1], prevW = ws[ws.length - 2];
   const wDelta = w && prevW ? +(w.weight_kg - prevW.weight_kg).toFixed(1) : null;
-  const left = passDaysLeft();
+  const left = passDaysLeft(); const needW = !ws.some((m) => m.metric_date >= weekStart());
   const hasPasses = CONFIG.OFFERS.some((o) => o.url && o.days);
   const challenge = pickForDate(CHALLENGES, today());
   const chDone = eng.ch.some((c) => c.challenge_date === today());
@@ -684,12 +686,15 @@ async function clientHome() {
   render(`<div id="resumeBox"></div>${heroBlock}
     <nav class="chips" aria-label="Shortcuts">
       <a href="#/badges" class="streak">${ICON.flame} ${st.current ? `${st.current}-day streak` : "Start a streak today"}</a>
-      ${left ? `<span class="pass">${ICON.ticket} ${left} ${left === 1 ? "day" : "days"} left on your pass</span>` : hasPasses ? `<a href="#/passes">${ICON.ticket} Get a pass</a>` : ""}
-      <a href="#/roulette">${ICON.dice} ${rouletteOpen ? "Roulette" : `Roulette unlocks in ${ROULETTE_UNLOCK_DAYS - activeTotal} days`}</a>
       <a href="#/progress">${ICON.progress} Progress</a>
       ${CONFIG.INSTAGRAM_URL ? `<a href="${esc(CONFIG.INSTAGRAM_URL)}" target="_blank" rel="noopener">${ICON.ig} Instagram</a>` : ""}
     </nav>
     ${clearanceBanner()}
+    <div class="qtiles">
+      ${qtile("#/log/weigh", "scale", "Weigh-in", needW ? `<b class="due">Due this week</b>${w ? `<br>Last ${w.weight_kg} kg` : ""}` : w ? `${w.weight_kg} kg, ${esc(fmtDate(ws[ws.length - 1].metric_date))}` : "Log your first", needW ? "is-due" : "")}
+      ${qtile("#/passes", "ticket", "Passes", left ? `${left} ${left === 1 ? "day" : "days"} left` : hasPasses ? "Get a pass" : "See options")}
+      ${!tracksEx() ? qtile("#/log/activity", "walk", "Activity", "Log a walk, run or class") : ""}
+    </div>
     ${rewardCard}
     ${checkinCard(eng.checkins.find((c) => c.checkin_date === today() && c.energy != null))}
     ${tracksEx() ? calendarCard(activeDays, calSess || []) : ""}
@@ -698,10 +703,10 @@ async function clientHome() {
       ${chDone ? `<button class="small done" disabled>Done</button>` : `<button class="small" id="chDone">Done it</button>`}</div></div>
     ${habitsCard(habits)}
     ${food ? foodCard(food) : ""}
-    ${(() => { const needW = !ws.some((m) => m.metric_date >= weekStart()); const needP = me.photos_opt_in && !(phWeek || []).length;
-      return needW || needP ? `<div class="card weekly"><h3>Weekly progress</h3>
-        <p class="muted" style="margin:0 0 10px">${needW ? (ws.length ? `Last weigh-in ${fmtDate(ws[ws.length - 1].metric_date)}. ` : "No weigh-ins yet. ") : ""}Log this week's so you and your coach can see the trend.</p>
-        <div class="row" style="gap:8px">${needW ? `<button class="small" onclick="location.hash='#/log/weigh'">${ICON.scale} Weigh-in</button>` : ""}${needP ? `<button class="small secondary" onclick="location.hash='#/photos'">Progress photo</button>` : ""}</div></div>` : ""; })()}
+    ${(() => { const needP = me.photos_opt_in && !(phWeek || []).length;
+      return needP ? `<div class="card weekly"><h3>Weekly progress photo</h3>
+        <p class="muted" style="margin:0 0 10px">Add this week's photo so you and your coach can see the change.</p>
+        <div class="row" style="gap:8px"><button class="small secondary" onclick="location.hash='#/photos'">Progress photo</button></div></div>` : ""; })()}
     <div class="sec"><h2>Badges</h2><a href="#/badges">${eng.earned.length} of ${BADGES.length}</a></div>
     <a class="card badge-strip" href="#/badges" style="text-decoration:none;color:inherit">
       ${strip.map((b) => medal(b, eng.earned.includes(b), 56)).join("")}
@@ -985,6 +990,10 @@ async function clientWorkouts() {
   const href = (r) => `#/workout/${r.next?.id || r.last?.id || r.w.id}`;
   render(`<h1>Workouts</h1>
     <p class="muted" style="margin:-6px 0 4px">${toDo ? `<b>${toDo} to do this week</b>` : "Nothing due this week"}, ${totalDone} done in total.</p>
+    <div class="qtiles">
+      ${qtile("#/log/activity", "walk", "Activity", (() => { const wk = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10); const m = eng.acts.filter((a) => a.activity_date > wk).reduce((x, a) => x + (a.minutes || 0), 0); return m ? `${m} min this week` : "Log a walk, run or class"; })())}
+      ${(() => { const n = new Set(eng.activeDays).size; return qtile("#/roulette", "dice", "Exercise roulette", n >= ROULETTE_UNLOCK_DAYS ? "Spin for a surprise move" : `Unlocks in ${ROULETTE_UNLOCK_DAYS - n} active days`, n >= ROULETTE_UNLOCK_DAYS ? "" : "locked"); })()}
+    </div>
     ${calendarCard(eng.activeDays, S, false)}
     <div class="sec"><h2>Your workouts</h2><span class="muted">Tap to open, dots for options</span></div>
     <div class="card wlist">${rows.map((r, i) => `<div class="wrow ${r.next && r.next.scheduled_date < t ? "is-late" : ""}">
