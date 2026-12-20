@@ -958,3 +958,9 @@ alter table public.profiles add constraint profiles_training_days_check check (t
 -- so logged history stays intact. Unused exercises are deleted outright.
 -- =====================================================================
 alter table public.exercises add column if not exists archived_at timestamptz;
+
+-- =====================================================================
+-- CIRCUITS / SUPERSETS: exercises next to each other with the same group_key are done
+-- back to back; rest comes after the whole round (rest_seconds on the last one).
+-- =====================================================================
+alter table public.workout_items add column if not exists group_key text check (length(group_key) <= 40);

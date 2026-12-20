@@ -155,6 +155,7 @@ function hasLibrary() {
 }
 const I = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ICON = {
+  link: I('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
   home: I('<path d="M4 11 12 4l8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/>'),
   train: I('<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>'),
   food: I('<path d="M5 19c0-8 5-14 14-14 0 9-6 14-14 14zM5 19l7-7"/>'),
@@ -257,6 +258,19 @@ function fail(error) {
     : /row-level security|permission/i.test(m) ? "That couldn't be saved with your account's permissions. Your work is still on screen."
     : m || "Something went wrong. Your work is still on screen.");
   return true;
+}
+// Circuits: exercises side by side in a section with the same group_key are done back to back,
+// and the rest comes after each full round. Rounds = target_sets; the rest sits on the last exercise.
+function groupInfo(list, i) {
+  const it = list[i], k = it?.group_key; if (!k) return null; const same = (x) => x && x.group_key === k && sectionOf(x) === sectionOf(it);
+  let a = i, b = i; while (same(list[a - 1])) a--; while (same(list[b + 1])) b++; if (a === b) return null;
+  return { start: a, end: b, pos: i - a, size: b - a + 1, rounds: list[a].target_sets || 3, rest: list[b].rest_seconds ?? 60, name: b - a === 1 ? "Superset" : "Circuit" };
+}
+const newGroupKey = () => "g" + Math.random().toString(36).slice(2, 9);
+function circuitHead(g) { return `${g.name}: ${g.size} exercises back to back, ${g.rounds} ${g.rounds === 1 ? "round" : "rounds"}${g.rest ? `, rest ${g.rest}s after each round` : ""}`; }
+function memberText(it) { // targets for one exercise inside a circuit (rounds and rest belong to the circuit)
+  const parts = []; if (it.target_reps) parts.push(`${it.target_reps} reps`); if (it.target_seconds) parts.push(`${it.target_seconds}s`); if (it.target_weight_kg) parts.push(`@ ${it.target_weight_kg} kg`);
+  return parts.join(", ") || "As prescribed";
 }
 function targetText(it) {
   const parts = [];
@@ -1056,9 +1070,9 @@ async function workoutView(id) {
     ${w.completed_at ? `<div class="card" style="text-align:center"><span class="chip good">Completed ${fmtDate(w.completed_at)}${w.duration_seconds ? ` in ${clock(w.duration_seconds * 1000)}` : ""}</span></div>` : ""}
     ${SECTIONS.map((sec) => { const its = order.filter((it) => sectionOf(it) === sec.key); return its.length ? `<div class="sec"><h2>${sec.key}</h2><span class="muted">${its.length}</span></div>
       <div class="card ov-list">${its.map((it) => { const ex = it.exercises; const mv = moveFor(ex); const n = order.indexOf(it) + 1; const last = history(ex.id)[0];
-        const dn = mine.filter((l) => l.workout_item_id === it.id).length;
-        return `<a class="ov-item" href="#/session/${sk}/${n - 1}"><span class="thumb">${mv ? moveSvg(mv, { animate: false, label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
-          <div class="grow"><b>${n}. ${esc(ex.name)}</b><div class="muted">${esc(targetText(it))}</div>${last ? `<div class="muted">Last time: ${last.sets.map(setLabel).join(", ")}</div>` : ""}</div>
+        const dn = mine.filter((l) => l.workout_item_id === it.id).length; const g = groupInfo(order, n - 1);
+        return `${g && g.pos === 0 ? `<div class="ov-circ">${esc(circuitHead(g))}</div>` : ""}<a class="ov-item ${g ? "in-g" : ""}" href="#/session/${sk}/${n - 1}"><span class="thumb">${mv ? moveSvg(mv, { animate: false, label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
+          <div class="grow"><b>${n}. ${esc(ex.name)}</b><div class="muted">${esc(g ? memberText(it) : targetText(it))}</div>${last ? `<div class="muted">Last time: ${last.sets.map(setLabel).join(", ")}</div>` : ""}</div>
           ${dn ? `<span class="chip ${dn >= (it.target_sets || 3) ? "good" : "on"}">${dn}/${it.target_sets || 3}</span>` : ""}</a>`; }).join("")}</div>` : ""; }).join("")
       || `<div class="empty">No exercises yet.</div>`}
     ${others.length ? `<div class="card"><h3>Other days for this workout</h3>${others.map((x) => `<a class="list-item" href="#/workout/${x.id}"><div class="grow">${x.scheduled_date === today() ? "Today" : fmtDate(x.scheduled_date)}</div>
@@ -1124,7 +1138,7 @@ async function sessionView(id, startAt) {
   order.forEach((it) => { const h = history(it.exercises.id).flatMap((s) => s.sets); bestBefore[it.exercises.id] = { w: Math.max(0, ...h.map((l) => l.weight_kg || 0)), r: Math.max(0, ...h.map((l) => l.reps || 0)), any: h.length > 0 }; });
 
   const draw = () => {
-    const it = order[st.idx]; const ex = it.exercises; const timed = !!it.target_seconds && !it.target_reps;
+    const it = order[st.idx]; const ex = it.exercises; const timed = !!it.target_seconds && !it.target_reps; const g = groupInfo(order, st.idx);
     const done = mine.filter((l) => l.workout_item_id === it.id);
     const nSets = Math.max(it.target_sets || 3, done.length);
     const hist = history(ex.id); const last = hist[0];
@@ -1151,14 +1165,17 @@ async function sessionView(id, startAt) {
         <button type="button" class="sess-prog" id="sList" aria-label="Show all exercises"><b>Exercise ${st.idx + 1} of ${order.length}</b><span>${totalDone}/${totalSets} sets</span></button>
         <span class="sess-clock" id="sClock">${clock(sessElapsed(st))}</span></div>
       <div class="progress" style="margin:8px 0 12px"><div style="width:${Math.round((totalDone / Math.max(1, totalSets)) * 100)}%"></div></div>
-      <span class="chip">${esc(sectionOf(it))}</span>
+      <span class="chip">${esc(sectionOf(it))}</span>${g ? ` <span class="chip on">${g.name}, round ${Math.min(done.length + 1, g.rounds)} of ${g.rounds}</span>` : ""}
+      ${g ? `<div class="circ-strip" aria-label="${g.name} exercises">${order.slice(g.start, g.end + 1).map((x, n) => { const dn = mine.filter((l) => l.workout_item_id === x.id).length;
+        return `<button type="button" class="cs ${g.start + n === st.idx ? "cur" : ""} ${dn >= g.rounds ? "ok" : ""}" data-cs="${g.start + n}"><span>${n + 1}</span>${esc(x.exercises.name)}<i>${dn}/${g.rounds}</i></button>`; }).join("")}
+        <p class="muted" style="margin:4px 0 0">${g.pos < g.size - 1 ? `Straight on to ${esc(order[st.idx + 1].exercises.name)} after each set, no rest.` : `Rest ${g.rest}s after this one, then the next round.`}</p></div>` : ""}
       <h1 style="margin-top:6px">${esc(ex.name)}</h1>
       <p class="muted" style="margin:-2px 0 8px">${esc([...new Set([catOf(ex), ex.muscle_group].filter(Boolean))].join(", "))}${(ex.equipment || []).length ? `. ${(ex.equipment || []).map(esc).join(", ")}` : ""}</p>
       <div class="sess-demo" id="demo">${demoHtml(ex, d.urls?.[ex.video_path]) || `<div class="empty">No demo yet. Ask your coach for a video.</div>`}</div>
       <div class="row" style="gap:8px">${d.urls?.[ex.video_path] || ex.video_url ? `<button type="button" class="small ghost" id="replay">Replay video</button>` : ""}
         ${ex.instructions || ex.cues?.length || ex.easier || ex.harder || ex.modifications ? `<button type="button" class="small ghost" id="howBtn">Instructions</button>` : ""}</div>
       ${musclesHtml(ex)}
-      <div class="sess-target"><b>${esc(targetText(it))}</b>${it.notes ? `<div class="coach-note-inline">${esc(it.notes)}</div>` : ""}</div>
+      <div class="sess-target"><b>${esc(g ? `${memberText(it)}, ${g.rounds} ${g.rounds === 1 ? "round" : "rounds"}` : targetText(it))}</b>${it.notes ? `<div class="coach-note-inline">${esc(it.notes)}</div>` : ""}</div>
       ${ready ? `<div class="nudge">${ICON.up} You hit every rep at ${topW} kg last time. If your form felt solid, try ${topW + (topW < 10 ? 1 : 2)} kg today.</div>` : ""}
       <div id="timer"></div>
       <div class="card sets"><div class="srow head"><span>Set</span><span>Last time</span><span>kg</span><span>${timed ? "Secs" : "Reps"}</span><span></span></div>${rows}
@@ -1176,7 +1193,7 @@ async function sessionView(id, startAt) {
     $("#topbar").hidden = false; $("#tabbar").hidden = true;
     startMoves($("#demo"));
     if (done.length >= (it.target_sets || 3)) $("#sNext").classList.add("pulse");
-    bind(it, nextIt, timed);
+    bind(it, nextIt, timed, g);
   };
 
   const ticker = setInterval(() => { const c = $("#sClock"); if (!c) return clearInterval(ticker); c.textContent = clock(sessElapsed(st)); }, 1000);
@@ -1204,8 +1221,17 @@ async function sessionView(id, startAt) {
     return true;
   };
 
-  const bind = (it, nextIt, timed) => {
+  const bind = (it, nextIt, timed, g) => {
     const startRestFor = (setNo) => {
+      if (g) { // circuit: straight on to the next exercise; rest only after the last one, then back to the first for the next round
+        if (g.pos < g.size - 1) { const nx = order[st.idx + 1]; toast(`Next: ${nx.exercises.name}`); setTimeout(() => goTo(st.idx + 1), 700); return; }
+        const roundsLeft = order.slice(g.start, g.end + 1).some((x) => mine.filter((l) => l.workout_item_id === x.id).length < g.rounds);
+        if (roundsLeft) { const first = order[g.start]; setTimeout(async () => { await goTo(g.start);
+          if (g.rest) { runTimer($("#timer"), { secs: g.rest, kind: "Rest", next: `round ${Math.min(setNo + 1, g.rounds)}: ${first.exercises.name}` }); $("#timer").scrollIntoView({ block: "nearest", behavior: "smooth" }); } }, 700); return; }
+        toast(`${g.name} done. Great work.`); $("#sNext")?.classList.add("pulse");
+        if (g.rest && nextIt) { runTimer($("#timer"), { secs: g.rest, kind: "Rest", next: nextIt.exercises.name }); $("#timer").scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+        return;
+      }
       const rows = $$(".srow[data-set]"); const moreSets = rows.some((r) => !r.classList.contains("done"));
       const rest = it.rest_seconds || (sectionOf(it) === "Main set" ? 60 : 20);
       if (!moreSets && !nextIt) return;
@@ -1216,7 +1242,7 @@ async function sessionView(id, startAt) {
       const row = b.closest(".srow"); const wasDone = row.classList.contains("done");
       b.disabled = true; const ok = await saveSet(row, it); b.disabled = false; if (!ok) return;
       b.setAttribute("aria-pressed", "true");
-      if (!wasDone) { const all = $$(".srow[data-set]").every((r) => r.classList.contains("done")); toast(all ? "All sets done. Great work." : `Set ${row.dataset.set} saved`); startRestFor(+row.dataset.set);
+      if (!wasDone) { const all = $$(".srow[data-set]").every((r) => r.classList.contains("done")); if (!g) toast(all ? "All sets done. Great work." : `Set ${row.dataset.set} saved`); startRestFor(+row.dataset.set);
         if (all) $("#sNext").classList.add("pulse"); }
       else toast("Updated");
     }));
@@ -1245,7 +1271,7 @@ async function sessionView(id, startAt) {
       const rows = $$(".srow[data-set]"); const last = rows[rows.length - 1]; const c = last.cloneNode(true); const n = rows.length + 1;
       c.dataset.set = n; c.dataset.log = ""; c.classList.remove("done", "queued"); c.querySelector(".sn").textContent = n; c.querySelector(".sprev").textContent = "–";
       c.querySelector("[data-done]").setAttribute("aria-pressed", "false"); c.querySelector("[data-done]").dataset.done = n; c.querySelector("[data-work]")?.remove();
-      last.after(c); bind(it, nextIt, timed);
+      last.after(c); bind(it, nextIt, timed, g);
     };
     $("#howBtn")?.addEventListener("click", () => { const h = $("#how"); h.open = true; h.scrollIntoView({ block: "start", behavior: "smooth" }); });
     if ($("#replay")) $("#replay").onclick = () => {
@@ -1253,13 +1279,14 @@ async function sessionView(id, startAt) {
       const f = $("#demo iframe"); if (f) { f.src = f.src; return; }
       $("#demo").innerHTML = demoHtml(it.exercises, null); startMoves($("#demo"));
     };
+    $$("[data-cs]").forEach((b) => (b.onclick = () => goTo(+b.dataset.cs)));
     $("#sPrev").onclick = () => st.idx > 0 && goTo(st.idx - 1);
     $("#sNext").onclick = () => (nextIt ? goTo(st.idx + 1) : finish());
     $("#sList").onclick = () => {
       document.body.insertAdjacentHTML("beforeend", `<div class="picker" id="slist" role="dialog" aria-label="Exercises in this workout"><div class="picker-box">
         <div class="row between"><h2 style="margin:0">${esc(w.name)}</h2><button type="button" class="small" id="slX">Close</button></div>
         ${order.map((x, i) => { const dn = mine.filter((l) => l.workout_item_id === x.id).length; return `<button type="button" class="list-item sl-item ${i === st.idx ? "cur" : ""}" data-go="${i}">
-          <div class="grow"><b>${i + 1}. ${esc(x.exercises.name)}</b><div class="muted">${esc(sectionOf(x))}, ${esc(targetText(x))}</div></div><span class="chip ${dn >= (x.target_sets || 3) ? "good" : ""}">${dn}/${x.target_sets || 3}</span></button>`; }).join("")}</div></div>`);
+          <div class="grow"><b>${i + 1}. ${esc(x.exercises.name)}</b><div class="muted">${esc(sectionOf(x))}, ${(() => { const gg = groupInfo(order, i); return gg ? `${gg.name.toLowerCase()} ${gg.pos + 1}/${gg.size}, ${esc(memberText(x))}` : esc(targetText(x)); })()}</div></div><span class="chip ${dn >= (x.target_sets || 3) ? "good" : ""}">${dn}/${x.target_sets || 3}</span></button>`; }).join("")}</div></div>`);
       $("#slX").onclick = () => $("#slist").remove(); $("#slist").addEventListener("click", (e) => { if (e.target.id === "slist") $("#slist").remove(); });
       $$("[data-go]").forEach((b) => (b.onclick = () => { $("#slist").remove(); goTo(+b.dataset.go); }));
     };
@@ -2541,7 +2568,7 @@ function sortable(root, onDrop) {
 }
 
 const stripItem = (i) => ({ exercise_id: i.exercise_id, section: i.section, target_sets: i.target_sets ?? null, target_reps: i.target_reps ?? null,
-  target_weight_kg: i.target_weight_kg ?? null, target_seconds: i.target_seconds ?? null, rest_seconds: i.rest_seconds ?? null, notes: i.notes || null });
+  target_weight_kg: i.target_weight_kg ?? null, target_seconds: i.target_seconds ?? null, rest_seconds: i.rest_seconds ?? null, notes: i.notes || null, group_key: i.group_key || null });
 
 // One builder for saved workouts (kind "template") and a client's own copy (kind "client").
 async function builder({ kind, id, clientId }) {
@@ -2570,25 +2597,45 @@ async function builder({ kind, id, clientId }) {
   const back = isTpl ? "#/workouts" : `#/client/${clientId}`;
 
   const FIELDS = [["target_sets", "Sets", "numeric"], ["target_reps", "Reps", "numeric"], ["target_seconds", "Secs", "numeric"], ["rest_seconds", "Rest s", "numeric"], ["target_weight_kg", "kg", "decimal"]];
-  const itemHtml = (it, i, n) => {
+  const itemHtml = (it, i, n, g, linkNext) => {
     const ex = exOf(it); const mv = moveFor(ex); const need = owned ? missingEquipment(ex, owned) : [];
-    return `<div class="card build-item" data-i="${i}">
+    const fields = g ? FIELDS.filter(([k]) => k !== "target_sets" && k !== "rest_seconds") : FIELDS;
+    return `<div class="card build-item ${g ? `in-g ${g.pos === 0 ? "g-first" : ""} ${g.pos === g.size - 1 ? "g-last" : ""}` : ""}" data-i="${i}">
+      ${g && g.pos === 0 ? `<div class="g-head"><b>${ICON.link} ${g.name}</b><span class="muted">Done back to back, then rest</span>
+        <div class="grid2"><div><label>Rounds</label><input data-gk="rounds" data-g="${it.group_key}" type="number" inputmode="numeric" min="1" value="${g.rounds}" aria-label="Rounds"></div>
+        <div><label>Rest after each round (s)</label><input data-gk="rest" data-g="${it.group_key}" type="number" inputmode="numeric" min="0" value="${g.rest}" aria-label="Rest after each round in seconds"></div></div></div>` : ""}
       <div class="row" style="gap:10px;align-items:center">
         <button type="button" class="drag" aria-label="Drag to reorder ${esc(ex.name)}. Arrow keys move it.">${ICON.grip}</button>
         <span class="thumb">${mv ? moveSvg(mv, { label: false, props: (ex.equipment || []).length > 0 }) : ""}</span>
         <div class="grow"><b>${n}. ${esc(ex.name)}</b><div class="muted">${esc([...new Set([catOf(ex), ex.muscle_group].filter(Boolean))].join(", "))}${need.length ? `, <span style="color:var(--warn)">needs ${esc(need.join(", "))}</span>` : ""}</div></div></div>
       ${owned && need.length ? swapHtml(swapSuggestions(ex, lib, owned)) : ""}
-      <div class="grid5">${FIELDS.map(([k, l, m]) => `<div><label>${l}</label><input data-k="${k}" type="number" inputmode="${m}" step="any" min="0" value="${it[k] ?? ""}" aria-label="${l}"></div>`).join("")}</div>
+      <div class="${g ? "grid3" : "grid5"}">${fields.map(([k, l, m]) => `<div><label>${l}</label><input data-k="${k}" type="number" inputmode="${m}" step="any" min="0" value="${it[k] ?? ""}" aria-label="${l}"></div>`).join("")}</div>
       ${it.id && cNotes[it.id] ? `<p class="fb-note client-said"><b>${esc(who)} said:</b> "${esc(cNotes[it.id])}"</p>` : ""}
       <label>Note for this exercise</label><input data-k="notes" value="${esc(it.notes)}" placeholder="e.g. Slow on the way down">
-      <div class="row" style="gap:8px;margin-top:10px"><button type="button" class="small secondary" data-rep="${i}">Replace</button><button type="button" class="small ghost" data-rm="${i}">Remove</button></div></div>`;
+      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button type="button" class="small secondary" data-rep="${i}">Replace</button><button type="button" class="small ghost" data-rm="${i}">Remove</button>
+        ${linkNext === "join" ? `<button type="button" class="small ghost link-b" data-join="${i}">Pair with next</button>` : linkNext === "split" ? `<button type="button" class="small ghost link-b" data-split="${i}">Unpair from next</button>` : ""}</div></div>`;
   };
-  const reorder = () => { items = $$(".build-list").flatMap((l) => $$(".build-item", l).map((el) => ({ ...items[+el.dataset.i], section: l.dataset.sec }))); draw(); };
+  // keep circuits tidy: one unbroken run per key, same rounds for all, rest only after the last exercise
+  const tidyGroups = () => {
+    const list = SECTIONS.flatMap((sec) => items.filter((it) => it.section === sec.key)); const seen = new Set();
+    for (let i = 0; i < list.length; ) {
+      const k = list[i].group_key; if (!k) { i++; continue; }
+      let j = i; while (j + 1 < list.length && list[j + 1].group_key === k && list[j + 1].section === list[i].section) j++;
+      const run = list.slice(i, j + 1);
+      if (run.length < 2) run.forEach((x) => (x.group_key = null));
+      else { const key = seen.has(k) ? newGroupKey() : k; seen.add(key); const rounds = run[0].target_sets || 3; const rest = Math.max(...run.map((x) => x.rest_seconds || 0)) || run.at(-1).rest_seconds || 60;
+        run.forEach((x, n) => { x.group_key = key; x.target_sets = rounds; x.rest_seconds = n === run.length - 1 ? rest : 0; }); }
+      i = j + 1;
+    }
+    items = list;
+  };
+  const reorder = () => { items = $$(".build-list").flatMap((l) => $$(".build-item", l).map((el) => ({ ...items[+el.dataset.i], section: l.dataset.sec }))); tidyGroups(); draw(); };
   const draw = () => {
     $("#sections").innerHTML = SECTIONS.map((sec) => {
-      const list = items.map((it, i) => [it, i]).filter(([it]) => it.section === sec.key);
+      const list = items.map((it, i) => [it, i]).filter(([it]) => it.section === sec.key); const plain = list.map(([it]) => it);
       return `<section class="build-sec"><div class="sec"><h2>${sec.key}</h2><span class="muted">${list.length} ${list.length === 1 ? "exercise" : "exercises"}</span></div>
-        <div class="build-list" data-sec="${sec.key}">${list.map(([it, i], n) => itemHtml(it, i, n + 1)).join("") || `<p class="muted drop-hint">${sec.hint} Add exercises, or drag one here.</p>`}</div>
+        <div class="build-list" data-sec="${sec.key}">${list.map(([it, i], n) => { const g = groupInfo(plain, n); const nx = plain[n + 1];
+          const link = !nx ? "" : g && n < g.end ? "split" : "join"; return itemHtml(it, i, n + 1, g, link); }).join("") || `<p class="muted drop-hint">${sec.hint} Add exercises, or drag one here.</p>`}</div>
         <button type="button" class="secondary block" data-add="${sec.key}">${ICON.plus} Add to ${sec.key.toLowerCase()}</button></section>`;
     }).join("");
     startMoves($("#sections")); builderDraft?.();
@@ -2598,7 +2645,21 @@ async function builder({ kind, id, clientId }) {
       items[i][k] = k === "notes" ? inp.value : num(inp.value);
       $("#sum").textContent = `${items.length} ${items.length === 1 ? "exercise" : "exercises"}, about ${estMinutes(items)} minutes`;
     }));
-    $$("[data-rm]").forEach((b) => (b.onclick = () => { const ex = exOf(items[+b.dataset.rm]); items.splice(+b.dataset.rm, 1); draw(); toast(`Removed ${ex.name}`); }));
+    $$("[data-rm]").forEach((b) => (b.onclick = () => { const ex = exOf(items[+b.dataset.rm]); items.splice(+b.dataset.rm, 1); tidyGroups(); draw(); toast(`Removed ${ex.name}`); }));
+    // pair an exercise with the next one in its section (joins circuits together), or split a circuit at that point
+    const nextInSec = (i) => { const sec = items[i].section; const l = items.filter((x) => x.section === sec); return l[l.indexOf(items[i]) + 1]; };
+    $$("[data-join]").forEach((b) => (b.onclick = () => { const a = items[+b.dataset.join], nx = nextInSec(+b.dataset.join); if (!nx) return;
+      const key = a.group_key || nx.group_key || newGroupKey(); const old = nx.group_key;
+      if (!a.group_key) { a.group_key = key; } items.forEach((x) => { if (old && x.group_key === old) x.group_key = key; }); nx.group_key = key;
+      if (!old && !items.some((x) => x !== a && x !== nx && x.group_key === key)) { nx.target_sets = a.target_sets || 3; a.rest_seconds = 0; nx.rest_seconds = nx.rest_seconds || 60; }
+      tidyGroups(); draw(); toast(`Paired ${exOf(a).name} with ${exOf(nx).name}. Rest comes after the round.`); }));
+    $$("[data-split]").forEach((b) => (b.onclick = () => { const a = items[+b.dataset.split]; const sec = items.filter((x) => x.section === a.section);
+      const at = sec.indexOf(a), key = a.group_key, nk = newGroupKey(); let restOf = sec.filter((x) => x.group_key === key).at(-1)?.rest_seconds || 60;
+      for (let j = at + 1; j < sec.length && sec[j].group_key === key; j++) sec[j].group_key = nk;
+      a.rest_seconds = restOf; tidyGroups(); draw(); toast("Unpaired"); }));
+    $$("#sections [data-gk]").forEach((inp) => (inp.oninput = () => { const v = num(inp.value); const mem = items.filter((x) => x.group_key === inp.dataset.g);
+      if (inp.dataset.gk === "rounds") mem.forEach((x) => (x.target_sets = v)); else mem.forEach((x, n) => (x.rest_seconds = n === mem.length - 1 ? v : 0));
+      $("#sum").textContent = `${items.length} ${items.length === 1 ? "exercise" : "exercises"}, about ${estMinutes(items)} minutes`; saveDraftSoon(); }));
     $$("[data-rep]").forEach((b) => (b.onclick = () => {
       const i = +b.dataset.rep; const cur = exOf(items[i]);
       openPicker(lib, { title: `Replace ${cur.name}`, multi: false, owned,
@@ -2616,7 +2677,7 @@ async function builder({ kind, id, clientId }) {
       const order = SECTIONS.flatMap((sec) => items.filter((it) => it.section === sec.key));
       const it = items[+h.closest("[data-i]").dataset.i]; const k = order.indexOf(it); const j = k + (e.key === "ArrowUp" ? -1 : 1);
       if (j < 0 || j >= order.length) return;
-      it.section = order[j].section; [order[k], order[j]] = [order[j], order[k]]; items = order; draw();
+      it.section = order[j].section; [order[k], order[j]] = [order[j], order[k]]; items = order; tidyGroups(); draw();
       $$("#sections .build-item").find((el) => items[+el.dataset.i] === it)?.querySelector(".drag").focus();
     }));
   };

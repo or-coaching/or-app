@@ -824,3 +824,25 @@ body.is-dragging { user-select: none; -webkit-user-select: none; }
 .ex-tile.picked .selmark { background: #E07A6A; border-color: #E07A6A; color: #fff; }
 .removed summary { cursor: pointer; font-weight: 600; }
 .removed .list-item { margin-top: 6px; }
+
+/* circuits and supersets (v30) */
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.build-item.in-g { border-left: 4px solid #9CB59A; margin-bottom: 0; border-radius: 0; border-top-color: transparent; }
+.build-item.in-g.g-first { border-top-left-radius: 14px; border-top-right-radius: 14px; border-top-color: inherit; }
+.build-item.in-g.g-last { border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; margin-bottom: 12px; }
+.build-item.in-g:not(.g-last)::after { content: "no rest, straight on"; display: block; margin-top: 8px; font-size: .75rem; color: #9CB59A; text-align: center; letter-spacing: .02em; }
+.g-head { margin: -2px 0 10px; padding: 8px 10px; border-radius: 10px; background: rgba(156,181,154,.1); }
+.g-head b { display: flex; align-items: center; gap: 6px; color: #CFE2CB; }
+.g-head b svg { width: 16px; height: 16px; }
+.g-head .muted { font-size: .82rem; }
+.g-head label { margin-top: 6px; }
+.link-b { margin-left: auto; color: #CFE2CB; }
+.ov-circ { padding: 8px 10px 4px; font-size: .82rem; font-weight: 600; color: #CFE2CB; border-top: 1px solid rgba(255,255,255,.06); }
+.ov-item.in-g { border-left: 3px solid #9CB59A; padding-left: 9px; }
+.circ-strip { margin: 8px 0 4px; display: flex; flex-direction: column; gap: 4px; }
+.circ-strip .cs { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); color: inherit; font: inherit; font-size: .88rem; }
+.circ-strip .cs span { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: .72rem; background: rgba(255,255,255,.08); flex: none; }
+.circ-strip .cs i { margin-left: auto; font-style: normal; font-size: .78rem; opacity: .7; }
+.circ-strip .cs.cur { border-color: #9CB59A; background: rgba(156,181,154,.12); }
+.circ-strip .cs.cur span { background: #9CB59A; color: #1B1F1C; }
+.circ-strip .cs.ok i { color: #7FD48A; opacity: 1; }
